@@ -1,14 +1,14 @@
+from common.permissions import IsAdministrator
 from django.contrib.auth import login, logout
 from django.core.cache import cache
-from django.shortcuts import render
 from rest_framework import generics
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from common.permissions import IsAdministrator
 from .models import User, normalize_phone
-from .serializers import RegistrationSerializer, LoginSerializer, UserSerializer, PasswordChangeSerializer
+from .serializers import LoginSerializer, PasswordChangeSerializer, RegistrationSerializer, UserSerializer
+
 
 # Create your views here.
 class RegisterView(generics.CreateAPIView):
@@ -23,9 +23,7 @@ class LoginView(APIView):
         phone = normalize_phone(r.data.get("phone", ""))
         key = "login:" + phone
         if cache.get(key, 0) >= 5:
-            return Response(
-                {"detail": "Too many login attempts. Try again later."}, status=429
-            )
+            return Response({"detail": "Too many login attempts. Try again later."}, status=429)
         s = LoginSerializer(data=r.data)
         if not s.is_valid():
             cache.set(key, cache.get(key, 0) + 1, 300)

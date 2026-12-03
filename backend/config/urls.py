@@ -14,16 +14,21 @@ Including another URLconf
     1. Import the include() function: from django.urls import include, path
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
+
 from django.contrib import admin
-from django.urls import path, include
+from django.urls import include, path
 
 urlpatterns = [
-    path('admin/', admin.site.urls),
-    path('api/v1/accounts/', include('apps.accounts.urls')),
-    path('api/v1/organisation/', include('apps.organisation.urls')),
-    path('api/v1/trips/', include('apps.trips.urls')),
-    path('api/v1/lines/', include('apps.lines.urls')),
-    path('api/v1/fleet/', include('apps.fleet.urls')),
-    path('api/v1/expenses/', include('apps.expenses.urls')),
-    path('api/v1/notifications/', include('apps.notifications.urls')),
+    path("admin/", admin.site.urls),
+    path("api/v1/accounts/", include("apps.accounts.urls")),
+    path("api/v1/organisation/", include("apps.organisation.urls")),
+    path("api/v1/trips/", include("apps.trips.urls")),
+    path("api/v1/lines/", include("apps.lines.urls")),
+    path("api/v1/fleet/", include("apps.fleet.urls")),
+    path("api/v1/expenses/", include("apps.expenses.urls")),
+    path("api/v1/notifications/", include("apps.notifications.urls")),
+    path("api/v1/documents/", include("apps.documents.urls")),
+    path("api/v1/reports/", include("apps.reporting.urls")),
+    path("api/v1/activity/", include("apps.reporting.activity_urls")),
+    path("api/v1/audit/", include("apps.audit.urls")),
 ]

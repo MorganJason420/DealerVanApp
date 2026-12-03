@@ -2,5 +2,5 @@ from django.apps import AppConfig
 
 
 class LinesConfig(AppConfig):
-    default_auto_field = 'django.db.models.BigAutoField'
-    name = 'apps.lines'
+    default_auto_field = "django.db.models.BigAutoField"
+    name = "apps.lines"
