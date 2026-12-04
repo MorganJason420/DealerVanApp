@@ -1,7 +1,7 @@
+from common.permissions import IsActiveUser
 from django.utils import timezone
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.routers import DefaultRouter
 
@@ -18,7 +18,7 @@ class DocumentSerializer(serializers.ModelSerializer):
 class DocumentViewSet(viewsets.ModelViewSet):
     queryset = Document.objects.filter(is_deleted=False)
     serializer_class = DocumentSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveUser]
 
     def get_queryset(self):
         user = self.request.user

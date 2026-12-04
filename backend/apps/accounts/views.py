@@ -1,21 +1,197 @@
-from common.permissions import IsAdministrator
+from apps.audit.models import AuditEvent
+from apps.organisation.models import BrandAmbassadorAssignment, DriverAssignment
+from common.permissions import IsActiveUser, IsAdministrator
 from django.contrib.auth import login, logout
 from django.core.cache import cache
+from django.db import IntegrityError, transaction
+from django.db.models import Prefetch, Q
+from django.middleware.csrf import get_token
+from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from rest_framework import generics
+from rest_framework.decorators import api_view
+from rest_framework.decorators import permission_classes as drf_permission_classes
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import User, normalize_phone
-from .serializers import LoginSerializer, PasswordChangeSerializer, RegistrationSerializer, UserSerializer
+from .serializers import (
+    AccountApprovalSerializer,
+    AccountHistorySerializer,
+    AdminUserCreateSerializer,
+    AdminUserFilterSerializer,
+    AdminUserSerializer,
+    LoginSerializer,
+    PasswordChangeSerializer,
+    RegistrationSerializer,
+    UserSerializer,
+)
+
+
+def _record_account_history(
+    user,
+    action,
+    actor=None,
+    previous_status=None,
+    reason="",
+):
+    AuditEvent.objects.create(
+        actor=actor if actor and actor.is_authenticated else None,
+        action=action,
+        target_table=User._meta.label_lower,
+        target_id=str(user.pk),
+        before={"status": previous_status} if previous_status else None,
+        after={"status": user.status, "role": user.role},
+        reason=reason,
+        classification=AuditEvent.Classification.ADMINISTRATION,
+        success=True,
+    )
+
+
+def _administrator_user_queryset():
+    today = timezone.localdate()
+    current_assignments = (
+        BrandAmbassadorAssignment.objects.filter(effective_from__lte=today)
+        .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=today))
+        .select_related("outlet__county")
+        .order_by("-effective_from", "-pk")
+    )
+    current_driver_assignments = (
+        DriverAssignment.objects.filter(effective_from__lte=today)
+        .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=today))
+        .select_related("outlet__county")
+        .order_by("-effective_from", "-pk")
+    )
+    return User.objects.prefetch_related(
+        Prefetch(
+            "ambassador_assignments",
+            queryset=current_assignments,
+            to_attr="_admin_active_ambassador_assignments",
+        ),
+        Prefetch(
+            "driver_assignments",
+            queryset=current_driver_assignments,
+            to_attr="_admin_active_driver_assignments",
+        ),
+    )
 
 
 # Create your views here.
+@api_view(['GET'])
+@drf_permission_classes([AllowAny])
+@ensure_csrf_cookie
+def csrf_token_view(request):
+    """Return CSRF token for browser-side requests.
+
+    This view ensures the CSRF cookie is set on the client and returns
+    the CSRF token value for inclusion in POST/PATCH/DELETE requests.
+    """
+    token = get_token(request)
+    return Response({"csrfToken": token})
+
+
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegistrationSerializer
     permission_classes = [AllowAny]
 
+    @transaction.atomic
+    def perform_create(self, serializer):
+        user = serializer.save()
+        _record_account_history(user, "ACCOUNT_REGISTERED", self.request.user)
 
+
+class AdminUserListCreateView(generics.ListCreateAPIView):
+    permission_classes = [IsAdministrator]
+    serializer_class = AdminUserSerializer
+
+    def get_queryset(self):
+        query_data = {}
+        for key in ("search", "role", "status"):
+            value = self.request.query_params.get(key)
+            if value not in (None, ""):
+                query_data[key] = value
+
+        filters = AdminUserFilterSerializer(data=query_data)
+        filters.is_valid(raise_exception=True)
+        validated = filters.validated_data
+
+        queryset = _administrator_user_queryset().order_by("-created_at", "-pk")
+        if validated.get("search"):
+            search = validated["search"]
+            search_query = Q(full_name__icontains=search) | Q(phone__icontains=search)
+            normalized_phone = normalize_phone(search)
+            if normalized_phone and normalized_phone != search:
+                search_query |= Q(phone__icontains=normalized_phone)
+            queryset = queryset.filter(search_query)
+        if validated.get("role"):
+            queryset = queryset.filter(role=validated["role"])
+        if validated.get("status"):
+            queryset = queryset.filter(status=validated["status"])
+        return queryset
+
+    def create(self, request, *args, **kwargs):
+        serializer = AdminUserCreateSerializer(
+            data=request.data,
+            context=self.get_serializer_context(),
+        )
+        serializer.is_valid(raise_exception=True)
+        reason = serializer.validated_data.get("reason", "")
+        phone = serializer.validated_data["phone"]
+        try:
+            with transaction.atomic():
+                user = serializer.save()
+                _record_account_history(
+                    user,
+                    "ACCOUNT_CREATED_BY_ADMIN",
+                    request.user,
+                    reason=reason,
+                )
+        except IntegrityError as exc:
+            if User.objects.filter(phone=phone).exists():
+                raise ValidationError(
+                    {"phone": "A user with this phone number already exists."}
+                ) from exc
+            raise
+
+        response_data = AdminUserSerializer(user).data
+        return Response(
+            response_data,
+            status=201,
+            headers=self.get_success_headers(response_data),
+        )
+
+
+class AdminUserDetailView(generics.RetrieveAPIView):
+    permission_classes = [IsAdministrator]
+    serializer_class = AdminUserSerializer
+    queryset = User.objects.all()
+
+    def get_queryset(self):
+        return _administrator_user_queryset()
+
+
+class AdminUserHistoryView(generics.ListAPIView):
+    permission_classes = [IsAdministrator]
+    serializer_class = AccountHistorySerializer
+
+    def get_queryset(self):
+        user_id = self.kwargs["pk"]
+        if not User.objects.filter(pk=user_id).exists():
+            raise NotFound("User not found.")
+        return (
+            AuditEvent.objects.filter(
+                target_table=User._meta.label_lower,
+                target_id=str(user_id),
+            )
+            .select_related("actor")
+            .order_by("-created_at", "-pk")
+        )
+
+
+@method_decorator(csrf_protect, name="dispatch")
 class LoginView(APIView):
     permission_classes = [AllowAny]
 
@@ -43,14 +219,14 @@ class LogoutView(APIView):
 
 class MeView(generics.RetrieveUpdateAPIView):
     serializer_class = UserSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveUser]
 
     def get_object(self):
         return self.request.user
 
 
 class PasswordChangeView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveUser]
 
     def post(self, r):
         s = PasswordChangeSerializer(data=r.data, context={"request": r})
@@ -65,16 +241,9 @@ class AccountApprovalView(APIView):
     permission_classes = [IsAdministrator]
 
     def post(self, r, pk):
-        try:
-            u = User.objects.get(pk=pk)
-        except User.DoesNotExist:
-            return Response({"detail": "User not found."}, status=404)
-        if u.pk == r.user.pk:
-            return Response(
-                {"detail": "Administrators cannot approve their own requests."},
-                status=400,
-            )
-        action = r.data.get("action")
+        serializer = AccountApprovalSerializer(data=r.data)
+        serializer.is_valid(raise_exception=True)
+        action = serializer.validated_data["action"]
         mapping = {
             "approve": "ACTIVE",
             "reject": "REJECTED",
@@ -82,8 +251,24 @@ class AccountApprovalView(APIView):
             "reactivate": "ACTIVE",
             "deactivate": "DEACTIVATED",
         }
-        if action not in mapping:
-            return Response({"detail": "Invalid action."}, status=400)
-        u.status = mapping[action]
-        u.save(update_fields=["status", "updated_at"])
+        with transaction.atomic():
+            try:
+                u = User.objects.select_for_update().get(pk=pk)
+            except User.DoesNotExist:
+                return Response({"detail": "User not found."}, status=404)
+            if u.pk == r.user.pk:
+                return Response(
+                    {"detail": "Administrators cannot approve their own requests."},
+                    status=400,
+                )
+            previous_status = u.status
+            u.status = mapping[action]
+            u.save(update_fields=["status", "updated_at"])
+            _record_account_history(
+                u,
+                f"ACCOUNT_{action.upper()}",
+                r.user,
+                previous_status=previous_status,
+                reason=serializer.validated_data.get("reason", ""),
+            )
         return Response(UserSerializer(u).data)

@@ -1,36 +1,25 @@
-from common.permissions import IsAdministrator
+from django.urls import path
 from rest_framework.routers import DefaultRouter
-from rest_framework.serializers import ModelSerializer
-from rest_framework.viewsets import ReadOnlyModelViewSet
 
-from .models import County, Outlet
-
-
-class CountySerializer(ModelSerializer):
-    class Meta:
-        model = County
-        fields = "__all__"
-
-
-class OutletSerializer(ModelSerializer):
-    class Meta:
-        model = Outlet
-        fields = "__all__"
-
-
-class CountyViewSet(ReadOnlyModelViewSet):
-    queryset = County.objects.filter(is_active=True)
-    serializer_class = CountySerializer
-    permission_classes = [IsAdministrator]
-
-
-class OutletViewSet(ReadOnlyModelViewSet):
-    queryset = Outlet.objects.filter(is_active=True)
-    serializer_class = OutletSerializer
-    permission_classes = [IsAdministrator]
-
+from .views import (
+    AssignmentOptionsView,
+    BrandAmbassadorAssignmentViewSet,
+    CountyViewSet,
+    DriverAssignmentViewSet,
+    OutletViewSet,
+    VehicleDriverAssignmentViewSet,
+    VehicleOutletAssignmentViewSet,
+)
 
 router = DefaultRouter()
 router.register("counties", CountyViewSet)
 router.register("outlets", OutletViewSet)
-urlpatterns = router.urls
+router.register("ambassador-assignments", BrandAmbassadorAssignmentViewSet)
+router.register("driver-assignments", DriverAssignmentViewSet)
+router.register("vehicle-outlet-assignments", VehicleOutletAssignmentViewSet)
+router.register("vehicle-driver-assignments", VehicleDriverAssignmentViewSet)
+
+urlpatterns = [
+    path("assignment-options/", AssignmentOptionsView.as_view(), name="assignment-options"),
+    *router.urls,
+]

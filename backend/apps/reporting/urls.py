@@ -5,17 +5,17 @@ from apps.accounts.models import User
 from apps.expenses.models import Expense
 from apps.lines.models import Line
 from apps.trips.models import Trip
+from common.permissions import IsActiveUser
 from django.db.models import Count, Sum
 from django.http import HttpResponse
 from django.urls import path
 from openpyxl import Workbook
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 
 class ReportView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveUser]
 
     def get(self, request):
         if request.user.role != "ADMINISTRATOR":

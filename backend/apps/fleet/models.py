@@ -35,6 +35,16 @@ class VehicleOutletAssignment(models.Model):
     reason = models.CharField(max_length=300, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    class Meta:
+        indexes = [models.Index(fields=["vehicle", "effective_from", "effective_to"])]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(effective_to__isnull=True)
+                | models.Q(effective_to__gte=models.F("effective_from")),
+                name="vehicle_outlet_assignment_valid_dates",
+            )
+        ]
+
 
 class VehicleDriverAssignment(models.Model):
     vehicle = models.ForeignKey(Vehicle, on_delete=models.PROTECT, related_name="driver_assignments")
@@ -43,6 +53,19 @@ class VehicleDriverAssignment(models.Model):
     effective_to = models.DateField(null=True, blank=True)
     reason = models.CharField(max_length=300, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["vehicle", "effective_from", "effective_to"]),
+            models.Index(fields=["driver", "effective_from", "effective_to"]),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(effective_to__isnull=True)
+                | models.Q(effective_to__gte=models.F("effective_from")),
+                name="vehicle_driver_assignment_valid_dates",
+            )
+        ]
 
 
 class VehicleStatusHistory(models.Model):

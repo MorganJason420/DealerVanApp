@@ -1,0 +1,1383 @@
+import json
+
+import reflex as rx
+
+API_BASE = "http://localhost:8000"
+ME_URL = f"{API_BASE}/api/v1/accounts/me/"
+CSRF_URL = f"{API_BASE}/api/v1/accounts/csrf-token/"
+LOGIN_URL = f"{API_BASE}/api/v1/accounts/login/"
+LOGOUT_URL = f"{API_BASE}/api/v1/accounts/logout/"
+
+ROLE_HOME = {
+    "ADMINISTRATOR": "/admin",
+    "BRAND_AMBASSADOR": "/ambassador",
+    "DRIVER": "/driver",
+}
+
+PAGE_SPECS = {
+    "admin-dashboard": {
+        "route": "/admin",
+        "title": "Organisation overview",
+        "description": "Live operational indicators from the reporting and operations APIs.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "users": {"path": "/api/v1/reports/?report=users", "fields": ["role", "count"]},
+            "lines": {"path": "/api/v1/reports/?report=lines", "fields": ["status", "count"]},
+            "trips": {"path": "/api/v1/reports/?report=trips", "fields": ["status", "count"]},
+            "expenses": {"path": "/api/v1/reports/?report=expenses", "fields": ["category", "total"]},
+            "vehicles": {
+                "path": "/api/v1/fleet/vehicles/",
+                "fields": ["registration_number", "status"],
+            },
+            "incidents": {
+                "path": "/api/v1/fleet/incidents/",
+                "fields": ["id", "incident_type", "status", "location", "occurred_at"],
+            },
+        },
+        "table_resource": "incidents",
+        "note": "The current APIs do not expose account-status breakdowns, assignment summaries, or recent administrative activity.",
+    },
+    "admin-users": {
+        "route": "/admin/users",
+        "title": "User management",
+        "description": "Search accounts, review profiles, and manage account access.",
+        "role": "ADMINISTRATOR",
+        "resources": {},
+        "note": "",
+    },
+    "admin-approvals": {
+        "route": "/admin/approvals",
+        "title": "Pending approvals",
+        "description": "Review and decide requests for account access.",
+        "role": "ADMINISTRATOR",
+        "resources": {},
+        "note": "",
+    },
+    "admin-counties": {
+        "route": "/admin/counties",
+        "title": "Counties",
+        "description": "Manage county records and control where new outlets and assignments can be created.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "counties": {
+                "path": "/api/v1/organisation/counties/",
+                "fields": ["id", "name", "code", "is_active"],
+            }
+        },
+        "table_resource": "counties",
+        "note": "",
+    },
+    "admin-organisation": {
+        "route": "/admin/organisation",
+        "title": "Organisation",
+        "description": "Manage outlets and effective-dated assignments across the organisation.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "counties": {
+                "path": "/api/v1/organisation/counties/",
+                "fields": ["id", "name", "code", "is_active"],
+            },
+            "outlets": {
+                "path": "/api/v1/organisation/outlets/",
+                "fields": ["id", "name", "code", "county", "is_active"],
+            },
+        },
+        "table_resource": "outlets",
+        "note": "",
+    },
+    "admin-lines": {
+        "route": "/admin/lines",
+        "title": "SIM inventory",
+        "description": "Inventory and allocation status returned by the lines API.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "lines": {
+                "path": "/api/v1/lines/",
+                "fields": ["id", "serial_number", "status", "batch", "allocated_to", "updated_at"],
+            }
+        },
+        "table_resource": "lines",
+        "note": "Inventory is live. The backend does not currently expose allocation, transfer, or registration actions.",
+    },
+    "admin-batches": {
+        "route": "/admin/batches",
+        "title": "SIM batches",
+        "description": "Imported line batches.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "batches": {
+                "path": "/api/v1/lines/batches/",
+                "fields": ["id", "name", "reference", "created_at"],
+            }
+        },
+        "table_resource": "batches",
+        "note": "The batches API supports administrator access; import and editing workflows are not implemented in this frontend.",
+    },
+    "admin-vehicles": {
+        "route": "/admin/vehicles",
+        "title": "Vehicles",
+        "description": "Fleet register and vehicle status.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "vehicles": {
+                "path": "/api/v1/fleet/vehicles/",
+                "fields": ["id", "registration_number", "make", "model", "vehicle_type", "status"],
+            }
+        },
+        "table_resource": "vehicles",
+        "note": "Vehicle records are live. Vehicle/outlet and vehicle/driver assignment endpoints are not exposed.",
+    },
+    "admin-maintenance": {
+        "route": "/admin/maintenance",
+        "title": "Maintenance",
+        "description": "Vehicle maintenance records.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "maintenance": {
+                "path": "/api/v1/fleet/maintenance/",
+                "fields": ["id", "vehicle", "record_type", "service_date", "next_service_date", "cost"],
+            }
+        },
+        "table_resource": "maintenance",
+        "note": "Records are live. This frontend does not yet include maintenance entry or editing forms.",
+    },
+    "admin-compliance": {
+        "route": "/admin/compliance",
+        "title": "Compliance",
+        "description": "Insurance, inspection, and other vehicle compliance records.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "compliance": {
+                "path": "/api/v1/fleet/compliance/",
+                "fields": ["id", "vehicle", "category", "reference", "expiry_date"],
+            }
+        },
+        "table_resource": "compliance",
+        "note": "Records are live. Expiry alerts and compliance entry forms are not exposed by the current API.",
+    },
+    "admin-trips": {
+        "route": "/admin/trips",
+        "title": "Trip operations",
+        "description": "Scheduled, active, completed, and aborted trips.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "trips": {
+                "path": "/api/v1/trips/",
+                "fields": ["id", "reference", "driver", "vehicle", "origin", "destination", "scheduled_date", "status"],
+            }
+        },
+        "table_resource": "trips",
+        "note": "Trip records are live. Trip-stop management and administrative intervention history are not exposed.",
+    },
+    "admin-incidents": {
+        "route": "/admin/incidents",
+        "title": "Incidents",
+        "description": "Reported fleet incidents and their current status.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "incidents": {
+                "path": "/api/v1/fleet/incidents/",
+                "fields": ["id", "vehicle", "incident_type", "status", "location", "occurred_at"],
+            }
+        },
+        "table_resource": "incidents",
+        "note": "Incident records are live. Administrative response and status-transition actions are not exposed.",
+    },
+    "admin-expenses": {
+        "route": "/admin/expenses",
+        "title": "Expenses",
+        "description": "Operational expense records.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "expenses": {
+                "path": "/api/v1/expenses/",
+                "fields": ["id", "date", "category", "amount", "vehicle", "outlet", "is_void"],
+            }
+        },
+        "table_resource": "expenses",
+        "note": "Expense records are live and administrator-only. Entry and void/replace forms are not implemented.",
+    },
+    "admin-documents": {
+        "route": "/admin/documents",
+        "title": "Documents",
+        "description": "Compliance and operational document metadata.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "documents": {
+                "path": "/api/v1/documents/",
+                "fields": ["id", "title", "category", "mime_type", "size", "created_at"],
+            }
+        },
+        "table_resource": "documents",
+        "note": "Document metadata is live. Upload, expiry tracking, and document-category management are not implemented here.",
+    },
+    "admin-notifications": {
+        "route": "/admin/notifications",
+        "title": "Notifications",
+        "description": "Notifications for the signed-in administrator.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "notifications": {
+                "path": "/api/v1/notifications/",
+                "fields": ["id", "title", "is_read", "created_at"],
+            }
+        },
+        "table_resource": "notifications",
+        "note": "The API returns notifications for the current account and supports read actions.",
+    },
+    "admin-report-users": {
+        "route": "/admin/reports/users",
+        "title": "User report",
+        "description": "Account counts grouped by role.",
+        "role": "ADMINISTRATOR",
+        "export_report": "users",
+        "resources": {
+            "report": {"path": "/api/v1/reports/?report=users", "fields": ["role", "count"]}
+        },
+        "table_resource": "report",
+        "note": "The report API supports role totals; account-status breakdowns and PDF export are unavailable.",
+    },
+    "admin-report-lines": {
+        "route": "/admin/reports/lines",
+        "title": "SIM report",
+        "description": "SIM lines grouped by inventory status.",
+        "role": "ADMINISTRATOR",
+        "export_report": "lines",
+        "resources": {
+            "report": {"path": "/api/v1/reports/?report=lines", "fields": ["status", "count"]}
+        },
+        "table_resource": "report",
+        "note": "Live report data. CSV and XLSX are supported by the backend; PDF export is not.",
+    },
+    "admin-report-trips": {
+        "route": "/admin/reports/trips",
+        "title": "Trip report",
+        "description": "Trips grouped by status.",
+        "role": "ADMINISTRATOR",
+        "export_report": "trips",
+        "resources": {
+            "report": {"path": "/api/v1/reports/?report=trips", "fields": ["status", "count"]}
+        },
+        "table_resource": "report",
+        "note": "Live report data. CSV and XLSX are supported by the backend; PDF export is not.",
+    },
+    "admin-report-expenses": {
+        "route": "/admin/reports/expenses",
+        "title": "Expense report",
+        "description": "Non-void expense totals grouped by category.",
+        "role": "ADMINISTRATOR",
+        "export_report": "expenses",
+        "resources": {
+            "report": {"path": "/api/v1/reports/?report=expenses", "fields": ["category", "total"]}
+        },
+        "table_resource": "report",
+        "note": "Live report data. CSV and XLSX are supported by the backend; PDF export is not.",
+    },
+    "admin-audit": {
+        "route": "/admin/audit",
+        "title": "Audit log",
+        "description": "Read-only administrative audit events.",
+        "role": "ADMINISTRATOR",
+        "resources": {
+            "audit": {
+                "path": "/api/v1/audit/",
+                "fields": ["id", "action", "actor", "target_table", "target_id", "classification", "success", "created_at"],
+            }
+        },
+        "table_resource": "audit",
+        "note": "Audit events are read-only. Check the returned columns for the current audit schema.",
+    },
+    "ambassador-dashboard": {
+        "route": "/ambassador",
+        "title": "My operations",
+        "description": "Your own allocated lines, field activities, and notifications.",
+        "role": "BRAND_AMBASSADOR",
+        "resources": {
+            "lines": {
+                "path": "/api/v1/lines/",
+                "fields": ["id", "serial_number", "status", "activated_at"],
+            },
+            "activities": {
+                "path": "/api/v1/activity/field/",
+                "fields": ["id", "activity_type", "outcome", "customer_count", "occurred_at"],
+            },
+            "notifications": {
+                "path": "/api/v1/notifications/",
+                "fields": ["id", "title", "is_read", "created_at"],
+            },
+        },
+        "table_resource": "lines",
+        "note": "The APIs scope lines, field activities, and notifications to the signed-in account. Registration and activity-entry endpoints are not available in the frontend.",
+    },
+    "ambassador-lines": {
+        "route": "/ambassador/lines",
+        "title": "My SIM lines",
+        "description": "SIM lines allocated to your account.",
+        "role": "BRAND_AMBASSADOR",
+        "resources": {
+            "lines": {
+                "path": "/api/v1/lines/",
+                "fields": ["id", "serial_number", "status", "activated_at"],
+            }
+        },
+        "table_resource": "lines",
+        "note": "The backend scopes this list to your account. No SIM registration endpoint is currently implemented.",
+    },
+    "ambassador-activities": {
+        "route": "/ambassador/activities",
+        "title": "Field activities",
+        "description": "Field activity history for your account.",
+        "role": "BRAND_AMBASSADOR",
+        "resources": {
+            "activities": {
+                "path": "/api/v1/activity/field/",
+                "fields": ["id", "activity_type", "outcome", "customer_count", "occurred_at"],
+            }
+        },
+        "table_resource": "activities",
+        "note": "The API scopes activity history to your account and accepts activity creation; this page currently provides read-only history.",
+    },
+    "ambassador-summary": {
+        "route": "/ambassador/summary",
+        "title": "Daily summary",
+        "description": "Daily operational summaries for your account.",
+        "role": "BRAND_AMBASSADOR",
+        "resources": {
+            "summary": {
+                "path": "/api/v1/activity/summary/",
+                "fields": ["id", "date", "outlet", "visits", "distributions", "registrations"],
+            }
+        },
+        "table_resource": "summary",
+        "note": "Summary records are scoped to your account.",
+    },
+    "ambassador-notifications": {
+        "route": "/ambassador/notifications",
+        "title": "Notifications",
+        "description": "Notifications for your account.",
+        "role": "BRAND_AMBASSADOR",
+        "resources": {
+            "notifications": {
+                "path": "/api/v1/notifications/",
+                "fields": ["id", "title", "is_read", "created_at"],
+            }
+        },
+        "table_resource": "notifications",
+        "note": "The API returns notifications for the current account.",
+    },
+    "ambassador-registration": {
+        "route": "/ambassador/register-sim",
+        "title": "Register a SIM",
+        "description": "Register an allocated SIM line.",
+        "role": "BRAND_AMBASSADOR",
+        "resources": {},
+        "note": "The backend has no SIM registration endpoint or registration serializer, so this workflow is intentionally unavailable rather than simulated.",
+    },
+    "driver-dashboard": {
+        "route": "/driver",
+        "title": "My trips",
+        "description": "Trips, incidents, and notifications for your account.",
+        "role": "DRIVER",
+        "resources": {
+            "trips": {
+                "path": "/api/v1/trips/",
+                "fields": ["id", "reference", "vehicle", "origin", "destination", "scheduled_date", "status"],
+            },
+            "incidents": {
+                "path": "/api/v1/fleet/incidents/",
+                "fields": ["id", "incident_type", "status", "location", "occurred_at"],
+            },
+            "notifications": {
+                "path": "/api/v1/notifications/",
+                "fields": ["id", "title", "is_read", "created_at"],
+            },
+        },
+        "table_resource": "trips",
+        "note": "The trips API scopes trip lists to the assigned driver; no driver-specific vehicle/profile endpoint is available.",
+    },
+    "driver-trips": {
+        "route": "/driver/trips",
+        "title": "Assigned trips",
+        "description": "Trips assigned to your account.",
+        "role": "DRIVER",
+        "resources": {
+            "trips": {
+                "path": "/api/v1/trips/",
+                "fields": ["id", "reference", "vehicle", "origin", "destination", "scheduled_date", "status"],
+            }
+        },
+        "table_resource": "trips",
+        "note": "Trip start, complete, and abort actions exist in the backend but are not yet wired into this frontend.",
+    },
+    "driver-incidents": {
+        "route": "/driver/incidents",
+        "title": "My incidents",
+        "description": "Incidents reported by your account.",
+        "role": "DRIVER",
+        "resources": {
+            "incidents": {
+                "path": "/api/v1/fleet/incidents/",
+                "fields": ["id", "incident_type", "status", "location", "occurred_at"],
+            }
+        },
+        "table_resource": "incidents",
+        "note": "The API scopes incident records to the reporting account. Incident creation is not wired into this frontend.",
+    },
+    "driver-vehicle": {
+        "route": "/driver/vehicle",
+        "title": "Assigned vehicle",
+        "description": "Vehicle details for your current assignment.",
+        "role": "DRIVER",
+        "resources": {},
+        "note": "The backend has no driver-scoped vehicle or assignment endpoint. This page does not query the unscoped fleet list.",
+    },
+    "driver-notifications": {
+        "route": "/driver/notifications",
+        "title": "Notifications",
+        "description": "Notifications for your account.",
+        "role": "DRIVER",
+        "resources": {
+            "notifications": {
+                "path": "/api/v1/notifications/",
+                "fields": ["id", "title", "is_read", "created_at"],
+            }
+        },
+        "table_resource": "notifications",
+        "note": "The API returns notifications for the current account.",
+    },
+}
+
+
+class PortalState(rx.State):
+    authenticated: bool = False
+    auth_checked: bool = False
+    user_id: int = 0
+    user_full_name: str = ""
+    user_phone: str = ""
+    user_role: str = ""
+    user_status: str = ""
+    loading: bool = False
+    error_message: str = ""
+    page_note: str = ""
+    sidebar_open: bool = False
+    search_text: str = ""
+    page_key: str = ""
+    columns: list[str] = rx.field(default_factory=list)
+    table_rows: list[list[str]] = rx.field(default_factory=list)
+    table_grid_columns: str = "repeat(1, minmax(140px, 1fr))"
+    total_records: int = 0
+    current_page: int = 1
+    has_next: bool = False
+    stats: list[list[str]] = rx.field(default_factory=list)
+    admin_user_rows: list[list[str]] = rx.field(default_factory=list)
+    admin_user_total: int = 0
+    admin_user_page: int = 1
+    admin_user_has_next: bool = False
+    admin_user_search: str = ""
+    admin_user_role_filter: str = "All roles"
+    admin_user_status_filter: str = "All statuses"
+    admin_user_page_key: str = "admin-users"
+    admin_user_loading: bool = False
+    admin_user_error: str = ""
+    admin_user_success: str = ""
+    admin_current_user_id: str = ""
+    admin_selected_user_id: str = ""
+    admin_selected_user: dict[str, str] = rx.field(default_factory=dict)
+    admin_user_history: list[list[str]] = rx.field(default_factory=list)
+    admin_user_profile_loading: bool = False
+    admin_user_profile_error: str = ""
+    admin_create_role: str = "DRIVER"
+
+    @rx.var
+    def filtered_rows(self) -> list[list[str]]:
+        query = self.search_text.strip().lower()
+        if not query:
+            return self.table_rows
+        return [
+            row
+            for row in self.table_rows
+            if query in " ".join(row).lower()
+        ]
+
+    @rx.var
+    def filtered_count(self) -> int:
+        return len(self.filtered_rows)
+
+    @rx.event
+    def check_root(self):
+        self.loading = True
+        self.error_message = ""
+        script = f"""
+        (async () => {{
+            try {{
+                const response = await fetch({json.dumps(ME_URL)}, {{ credentials: 'include' }});
+                if (!response.ok) return JSON.stringify({{ status: 'anonymous' }});
+                const user = await response.json();
+                return JSON.stringify({{
+                    status: 'authenticated',
+                    id: user.id,
+                    full_name: user.full_name || '',
+                    phone: user.phone || '',
+                    role: user.role || '',
+                    account_status: user.status || ''
+                }});
+            }} catch (error) {{
+                return JSON.stringify({{ status: 'error', message: 'Could not reach the Django API. Check the backend and CORS configuration.' }});
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_root_check)
+
+    @rx.event
+    def handle_root_check(self, result: str):
+        self.loading = False
+        self.auth_checked = True
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.error_message = "The authentication response could not be read."
+            return
+
+        if data.get("status") == "authenticated":
+            role = data.get("role", "")
+            if data.get("account_status") == "ACTIVE" and role in ROLE_HOME:
+                self._set_user(data)
+                return rx.redirect(ROLE_HOME[role])
+            self._clear_user()
+        elif data.get("status") == "anonymous":
+            self._clear_user()
+        elif data.get("status") == "error":
+            self.error_message = data.get("message", "The session could not be checked.")
+
+    @rx.event
+    def login(self):
+        self.loading = True
+        self.error_message = ""
+        script = f"""
+        (async () => {{
+            const passwordInput = document.getElementById('login-password');
+            try {{
+                const phoneInput = document.getElementById('login-phone');
+                if (!phoneInput || !phoneInput.value.trim() || !passwordInput || !passwordInput.value) {{
+                    return JSON.stringify({{ status: 'error', message: 'Enter your phone number and password.' }});
+                }}
+                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
+                if (!csrfResponse.ok) return JSON.stringify({{ status: 'error', message: 'Could not obtain a CSRF token (HTTP ' + csrfResponse.status + ').' }});
+                const csrf = await csrfResponse.json();
+                const response = await fetch({json.dumps(LOGIN_URL)}, {{
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {{ 'Content-Type': 'application/json', 'X-CSRFToken': csrf.csrfToken }},
+                    body: JSON.stringify({{ phone: phoneInput.value.trim(), password: passwordInput.value }})
+                }});
+                const data = await response.json();
+                if (!response.ok) {{
+                    const detail = data.detail || (data.non_field_errors && data.non_field_errors[0]) || 'Login failed (HTTP ' + response.status + ').';
+                    return JSON.stringify({{ status: 'error', message: detail }});
+                }}
+                return JSON.stringify({{
+                    status: 'authenticated',
+                    id: data.id,
+                    full_name: data.full_name || '',
+                    phone: data.phone || '',
+                    role: data.role || '',
+                    account_status: data.status || ''
+                }});
+            }} catch (error) {{
+                return JSON.stringify({{ status: 'error', message: 'Could not reach the Django API. Check the backend and CORS configuration.' }});
+            }} finally {{
+                if (passwordInput) passwordInput.value = '';
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_login_result)
+
+    @rx.event
+    def handle_login_result(self, result: str):
+        self.loading = False
+        self.auth_checked = True
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.error_message = "The login response could not be read."
+            return
+
+        if data.get("status") != "authenticated":
+            self.error_message = data.get("message", "Login failed.")
+            return
+        if data.get("account_status") != "ACTIVE":
+            self.error_message = "This account is not active."
+            return
+        role = data.get("role", "")
+        if role not in ROLE_HOME:
+            self.error_message = "This account does not have a supported application role."
+            return
+
+        self._set_user(data)
+        self.error_message = ""
+        return rx.redirect(ROLE_HOME[role])
+
+    @rx.event
+    def logout(self):
+        self.loading = True
+        script = f"""
+        (async () => {{
+            try {{
+                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
+                if (!csrfResponse.ok) return JSON.stringify({{ status: 'error', message: 'Could not obtain a CSRF token.' }});
+                const csrf = await csrfResponse.json();
+                const response = await fetch({json.dumps(LOGOUT_URL)}, {{
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {{ 'X-CSRFToken': csrf.csrfToken }}
+                }});
+                if (!response.ok) return JSON.stringify({{ status: 'error', message: 'Logout failed (HTTP ' + response.status + ').' }});
+                return JSON.stringify({{ status: 'logged_out' }});
+            }} catch (error) {{
+                return JSON.stringify({{ status: 'error', message: 'Could not reach the Django API. Check the backend and CORS configuration.' }});
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_logout_result)
+
+    @rx.event
+    def handle_logout_result(self, result: str):
+        self.loading = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.error_message = "The logout response could not be read."
+            return
+        if data.get("status") != "logged_out":
+            self.error_message = data.get("message", "Logout failed.")
+            return
+        self._clear_user()
+        self.auth_checked = True
+        return rx.redirect("/")
+
+    @rx.event
+    def load_page(self, page_key: str, page_number: int = 1):
+        if page_key in ("admin-counties", "admin-organisation"):
+            from .organisation_state import OrganisationState
+
+            return OrganisationState.load_page(page_key)
+        if page_key in ("admin-users", "admin-approvals"):
+            return PortalState.load_admin_user_directory(page_key, page_number)
+
+        spec = PAGE_SPECS[page_key]
+        self.page_key = page_key
+        self.current_page = max(1, page_number)
+        self.search_text = ""
+        self.loading = True
+        self.error_message = ""
+        self.page_note = spec.get("note", "")
+
+        resources = {}
+        for name, resource in spec.get("resources", {}).items():
+            path = resource["path"]
+            if "?" in path:
+                path = f"{path}&page_size=50&page={self.current_page}"
+            else:
+                path = f"{path}?page_size=50&page={self.current_page}"
+            resources[name] = {
+                "path": path,
+                "fields": resource["fields"],
+            }
+
+        script = f"""
+        (async () => {{
+            const expectedRole = {json.dumps(spec["role"])};
+            const resourceSpecs = {json.dumps(resources)};
+            const apiBase = {json.dumps(API_BASE)};
+            try {{
+                const meResponse = await fetch(apiBase + '/api/v1/accounts/me/', {{ credentials: 'include' }});
+                if (!meResponse.ok) return JSON.stringify({{ status: 'anonymous' }});
+                const user = await meResponse.json();
+                if (user.status !== 'ACTIVE') return JSON.stringify({{ status: 'inactive' }});
+                if (user.role !== expectedRole) {{
+                    return JSON.stringify({{
+                        status: 'forbidden',
+                        id: user.id,
+                        full_name: user.full_name || '',
+                        phone: user.phone || '',
+                        role: user.role || '',
+                        account_status: user.status || ''
+                    }});
+                }}
+
+                const format = (value) => {{
+                    if (value === null || value === undefined || value === '') return '—';
+                    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+                    if (typeof value === 'object') return value.id !== undefined ? String(value.id) : '—';
+                    return String(value);
+                }};
+                const entries = await Promise.all(Object.entries(resourceSpecs).map(async ([name, resource]) => {{
+                    try {{
+                        const response = await fetch(apiBase + resource.path, {{ credentials: 'include' }});
+                        let body = {{}};
+                        try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
+                        if (!response.ok) {{
+                            return [name, {{ error: body.detail || ('Request failed (HTTP ' + response.status + ').') }}];
+                        }}
+                        const sourceRows = Array.isArray(body) ? body : (Array.isArray(body.results) ? body.results : []);
+                        return [name, {{
+                            rows: sourceRows.map((row) => resource.fields.map((field) => format(row[field]))),
+                            count: Number(body.count !== undefined ? body.count : sourceRows.length),
+                            has_next: Boolean(body.next)
+                        }}];
+                    }} catch (error) {{
+                        return [name, {{ error: 'Could not reach this API endpoint.' }}];
+                    }}
+                }}));
+                return JSON.stringify({{
+                    status: 'ok',
+                    id: user.id,
+                    full_name: user.full_name || '',
+                    phone: user.phone || '',
+                    role: user.role || '',
+                    account_status: user.status || '',
+                    resources: Object.fromEntries(entries)
+                }});
+            }} catch (error) {{
+                return JSON.stringify({{ status: 'error', message: 'Could not reach the Django API. Check the backend and CORS configuration.' }});
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_page_result)
+
+    @rx.event
+    def load_admin_user_directory(self, page_key: str, page_number: int = 1):
+        if self.admin_user_page_key != page_key:
+            self.admin_selected_user_id = ""
+            self.admin_selected_user = {}
+            self.admin_user_history = []
+        self.page_key = page_key
+        self.admin_user_page_key = page_key
+        self.admin_user_page = max(1, page_number)
+        self.admin_user_loading = True
+        self.loading = True
+        self.admin_user_error = ""
+        self.error_message = ""
+        self.admin_user_rows = []
+        self.admin_user_total = 0
+        self.admin_user_has_next = False
+
+        script = f"""
+        (async () => {{
+            const apiBase = {json.dumps(API_BASE)};
+            const pageKey = {json.dumps(page_key)};
+            const pageNumber = {json.dumps(self.admin_user_page)};
+            const search = {json.dumps(self.admin_user_search.strip())};
+            const role = {json.dumps(self.admin_user_role_filter)};
+            const status = {json.dumps(self.admin_user_status_filter)};
+            try {{
+                const meResponse = await fetch(apiBase + '/api/v1/accounts/me/', {{ credentials: 'include' }});
+                if (!meResponse.ok) return JSON.stringify({{ status: 'anonymous' }});
+                const user = await meResponse.json();
+                if (user.status !== 'ACTIVE') return JSON.stringify({{ status: 'inactive' }});
+                if (user.role !== 'ADMINISTRATOR') {{
+                    return JSON.stringify({{
+                        status: 'forbidden',
+                        id: user.id,
+                        full_name: user.full_name || '',
+                        phone: user.phone || '',
+                        role: user.role || '',
+                        account_status: user.status || ''
+                    }});
+                }}
+
+                const params = new URLSearchParams({{
+                    page_size: '50',
+                    page: String(pageNumber)
+                }});
+                if (search) params.set('search', search);
+                if (role !== 'All roles') params.set('role', role);
+                if (pageKey === 'admin-approvals') {{
+                    params.set('status', 'PENDING');
+                }} else if (status !== 'All statuses') {{
+                    params.set('status', status);
+                }}
+
+                const response = await fetch(
+                    apiBase + '/api/v1/accounts/users/?' + params.toString(),
+                    {{ credentials: 'include' }}
+                );
+                let body = {{}};
+                try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
+                if (!response.ok) {{
+                    const detail = body.detail;
+                    const errors = detail && typeof detail === 'object' ? detail : body;
+                    const firstError = Object.values(errors).flat()[0];
+                    const fallback = 'User directory request failed (HTTP ' +
+                        response.status + ').';
+                    const message = (typeof detail === 'string' && detail) ||
+                        (firstError ? String(firstError) : fallback);
+                    return JSON.stringify({{
+                        status: 'error',
+                        message,
+                        user: {{
+                            id: user.id,
+                            full_name: user.full_name || '',
+                            phone: user.phone || '',
+                            role: user.role || '',
+                            account_status: user.status || ''
+                        }}
+                    }});
+                }}
+                if (!Array.isArray(body.results)) {{
+                    return JSON.stringify({{
+                        status: 'error',
+                        message: 'The user directory returned an unexpected response.'
+                    }});
+                }}
+                return JSON.stringify({{
+                    status: 'ok',
+                    user: {{
+                        id: user.id,
+                        full_name: user.full_name || '',
+                        phone: user.phone || '',
+                        role: user.role || '',
+                        account_status: user.status || ''
+                    }},
+                    results: body.results,
+                    count: Number(body.count || 0),
+                    has_next: Boolean(body.next)
+                }});
+            }} catch (error) {{
+                return JSON.stringify({{
+                    status: 'error',
+                    message: 'Could not reach the Django API. Check the backend and CORS configuration.'
+                }});
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_admin_user_directory_result)
+
+    @rx.event
+    def handle_admin_user_directory_result(self, result: str):
+        self.admin_user_loading = False
+        self.loading = False
+        self.auth_checked = True
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.admin_user_error = "The user directory response could not be read."
+            return
+
+        if data.get("user"):
+            self._set_user(data["user"])
+            self.admin_current_user_id = str(data["user"].get("id", ""))
+
+        status = data.get("status")
+        if status in ("anonymous", "inactive"):
+            self._clear_user()
+            return
+        if status == "forbidden":
+            self._set_user(data)
+            self.admin_user_error = "This page is available to Administrators only."
+            return
+        if status != "ok":
+            self.admin_user_error = data.get("message", "The user directory could not be loaded.")
+            return
+
+        self._set_user(data["user"])
+        self.admin_current_user_id = str(data["user"].get("id", ""))
+        self.admin_user_rows = [
+            [
+                str(user.get("id", "")),
+                user.get("full_name", ""),
+                user.get("phone", ""),
+                user.get("role", ""),
+                user.get("status", ""),
+                (user.get("organization") or {}).get("county", "—"),
+                (user.get("organization") or {}).get("outlet", "—"),
+                user.get("created_at", ""),
+            ]
+            for user in data.get("results", [])
+        ]
+        self.admin_user_total = int(data.get("count", 0))
+        self.admin_user_has_next = bool(data.get("has_next", False))
+        self.admin_user_error = ""
+        self.sidebar_open = False
+
+    @rx.event
+    def set_admin_user_search(self, value: str):
+        self.admin_user_search = value
+
+    @rx.event
+    def search_admin_users(self):
+        self.admin_user_success = ""
+        return PortalState.load_admin_user_directory(self.admin_user_page_key, 1)
+
+    @rx.event
+    def set_admin_user_role_filter(self, value: str):
+        self.admin_user_role_filter = value
+        self.admin_user_success = ""
+        return PortalState.load_admin_user_directory(self.admin_user_page_key, 1)
+
+    @rx.event
+    def set_admin_user_status_filter(self, value: str):
+        self.admin_user_status_filter = value
+        self.admin_user_success = ""
+        return PortalState.load_admin_user_directory(self.admin_user_page_key, 1)
+
+    @rx.event
+    def load_admin_user_profile(self, user_id: str):
+        self.admin_selected_user_id = user_id
+        self.admin_user_profile_loading = True
+        self.admin_user_profile_error = ""
+        script = f"""
+        (async () => {{
+            const apiBase = {json.dumps(API_BASE)};
+            const userId = {json.dumps(user_id)};
+            try {{
+                const profileResponse = await fetch(
+                    apiBase + '/api/v1/accounts/users/' + encodeURIComponent(userId) + '/',
+                    {{ credentials: 'include' }}
+                );
+                const profileBody = await profileResponse.json();
+                if (!profileResponse.ok) {{
+                    const detail = profileBody.detail;
+                    const errors = detail && typeof detail === 'object' ? detail : profileBody;
+                    const firstError = Object.values(errors).flat()[0];
+                    const fallback = 'Profile request failed (HTTP ' +
+                        profileResponse.status + ').';
+                    const message = (typeof detail === 'string' && detail) ||
+                        (firstError ? String(firstError) : fallback);
+                    return JSON.stringify({{
+                        status: 'error',
+                        message
+                    }});
+                }}
+                const historyResponse = await fetch(
+                    apiBase + '/api/v1/accounts/users/' + encodeURIComponent(userId) + '/history/?page_size=50',
+                    {{ credentials: 'include' }}
+                );
+                const historyBody = await historyResponse.json();
+                if (!historyResponse.ok) {{
+                    const detail = historyBody.detail;
+                    const errors = detail && typeof detail === 'object' ? detail : historyBody;
+                    const firstError = Object.values(errors).flat()[0];
+                    const fallback = 'Account history request failed (HTTP ' +
+                        historyResponse.status + ').';
+                    const message = (typeof detail === 'string' && detail) ||
+                        (firstError ? String(firstError) : fallback);
+                    return JSON.stringify({{
+                        status: 'error',
+                        message
+                    }});
+                }}
+                return JSON.stringify({{
+                    status: 'ok',
+                    profile: profileBody,
+                    history: Array.isArray(historyBody.results) ? historyBody.results : []
+                }});
+            }} catch (error) {{
+                return JSON.stringify({{
+                    status: 'error',
+                    message: 'Could not reach the Django API. Check the backend and CORS configuration.'
+                }});
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_admin_user_profile_result)
+
+    @rx.event
+    def handle_admin_user_profile_result(self, result: str):
+        self.admin_user_profile_loading = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.admin_user_profile_error = "The profile response could not be read."
+            return
+
+        if data.get("status") != "ok":
+            self.admin_user_profile_error = data.get("message", "The profile could not be loaded.")
+            return
+
+        self._set_admin_user_profile(data.get("profile", {}), data.get("history", []))
+        self.admin_user_profile_error = ""
+
+    def _set_admin_user_profile(self, profile: dict, history: list):
+        organization = profile.get("organization") or {}
+        self.admin_selected_user = {
+            "id": str(profile.get("id", "")),
+            "full_name": profile.get("full_name", ""),
+            "phone": profile.get("phone", ""),
+            "role": profile.get("role", ""),
+            "status": profile.get("status", ""),
+            "county": organization.get("county", "—"),
+            "outlet": organization.get("outlet", "—"),
+            "created_at": profile.get("created_at", ""),
+            "updated_at": profile.get("updated_at", ""),
+        }
+        self.admin_selected_user_id = self.admin_selected_user["id"]
+        self.admin_user_history = [
+            [
+                event.get("action", ""),
+                (event.get("actor") or {}).get("full_name", "System"),
+                event.get("created_at", ""),
+                event.get("reason", ""),
+                event.get("previous_status") or "—",
+                event.get("new_status") or "—",
+            ]
+            for event in history
+        ]
+
+    @rx.event
+    def set_admin_create_role(self, value: str):
+        self.admin_create_role = value
+
+    @rx.event
+    def create_admin_user(self):
+        self.admin_user_loading = True
+        self.admin_user_error = ""
+        self.admin_user_success = ""
+        script = f"""
+        (async () => {{
+            const passwordInput = document.getElementById('admin-user-password');
+            const confirmationInput = document.getElementById('admin-user-password-confirmation');
+            try {{
+                const fullName = document.getElementById('admin-user-full-name');
+                const phone = document.getElementById('admin-user-phone');
+                const reason = document.getElementById('admin-user-create-reason');
+                if (!fullName || !phone || !passwordInput || !confirmationInput) {{
+                    return JSON.stringify({{ status: 'error', message: 'The create-user form is incomplete.' }});
+                }}
+                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
+                if (!csrfResponse.ok) {{
+                    return JSON.stringify({{
+                        status: 'error',
+                        message: 'Could not obtain a CSRF token (HTTP ' +
+                            csrfResponse.status + ').'
+                    }});
+                }}
+                const csrf = await csrfResponse.json();
+                const response = await fetch({json.dumps(API_BASE + "/api/v1/accounts/users/")}, {{
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {{
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': csrf.csrfToken
+                    }},
+                    body: JSON.stringify({{
+                        full_name: fullName.value.trim(),
+                        phone: phone.value.trim(),
+                        role: {json.dumps(self.admin_create_role)},
+                        password: passwordInput.value,
+                        password_confirmation: confirmationInput.value,
+                        reason: reason ? reason.value.trim() : ''
+                    }})
+                }});
+                let body = {{}};
+                try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
+                if (!response.ok) {{
+                    const detail = body.detail;
+                    const errors = detail && typeof detail === 'object' ? detail : body;
+                    const firstError = Object.values(errors).flat()[0];
+                    const fallback = 'User creation failed (HTTP ' +
+                        response.status + ').';
+                    const message = (typeof detail === 'string' && detail) ||
+                        (firstError ? String(firstError) : fallback);
+                    return JSON.stringify({{
+                        status: 'error',
+                        message
+                    }});
+                }}
+                return JSON.stringify({{ status: 'ok' }});
+            }} catch (error) {{
+                return JSON.stringify({{
+                    status: 'error',
+                    message: 'Could not reach the Django API. Check the backend and CORS configuration.'
+                }});
+            }} finally {{
+                if (passwordInput) passwordInput.value = '';
+                if (confirmationInput) confirmationInput.value = '';
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_admin_user_create_result)
+
+    @rx.event
+    def handle_admin_user_create_result(self, result: str):
+        self.admin_user_loading = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.admin_user_error = "The create-user response could not be read."
+            return
+
+        if data.get("status") != "ok":
+            self.admin_user_error = data.get("message", "The account could not be created.")
+            return
+
+        self.admin_user_success = "Account created as Pending. Approval is required before sign-in."
+        return PortalState.load_admin_user_directory(self.admin_user_page_key, 1)
+
+    @rx.event
+    def change_admin_user_status(self, user_id: str, action: str):
+        self.admin_user_loading = True
+        self.admin_user_error = ""
+        self.admin_user_success = ""
+        script = f"""
+        (async () => {{
+            const apiBase = {json.dumps(API_BASE)};
+            const userId = {json.dumps(user_id)};
+            const action = {json.dumps(action)};
+            try {{
+                const reasonInput = document.getElementById('admin-user-action-reason');
+                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
+                if (!csrfResponse.ok) {{
+                    return JSON.stringify({{ status: 'error', message: 'Could not obtain a CSRF token.' }});
+                }}
+                const csrf = await csrfResponse.json();
+                const response = await fetch(
+                    apiBase + '/api/v1/accounts/approvals/' + encodeURIComponent(userId) + '/',
+                    {{
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: {{
+                            'Content-Type': 'application/json',
+                            'X-CSRFToken': csrf.csrfToken
+                        }},
+                        body: JSON.stringify({{
+                            action,
+                            reason: reasonInput ? reasonInput.value.trim() : ''
+                        }})
+                    }}
+                );
+                let body = {{}};
+                try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
+                if (!response.ok) {{
+                    const detail = body.detail;
+                    const errors = detail && typeof detail === 'object' ? detail : body;
+                    const firstError = Object.values(errors).flat()[0];
+                    const fallback = 'Account action failed (HTTP ' +
+                        response.status + ').';
+                    const message = (typeof detail === 'string' && detail) ||
+                        (firstError ? String(firstError) : fallback);
+                    return JSON.stringify({{
+                        status: 'error',
+                        message
+                    }});
+                }}
+                const profileResponse = await fetch(
+                    apiBase + '/api/v1/accounts/users/' + encodeURIComponent(userId) + '/',
+                    {{ credentials: 'include' }}
+                );
+                const historyResponse = await fetch(
+                    apiBase + '/api/v1/accounts/users/' + encodeURIComponent(userId) + '/history/?page_size=50',
+                    {{ credentials: 'include' }}
+                );
+                const profile = profileResponse.ok ? await profileResponse.json() : null;
+                const historyBody = historyResponse.ok ? await historyResponse.json() : {{}};
+                return JSON.stringify({{
+                    status: 'ok',
+                    user: body,
+                    profile,
+                    history: Array.isArray(historyBody.results) ? historyBody.results : [],
+                    message: 'Account status updated.'
+                }});
+            }} catch (error) {{
+                return JSON.stringify({{
+                    status: 'error',
+                    message: 'Could not reach the Django API. Check the backend and CORS configuration.'
+                }});
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_admin_user_action_result)
+
+    @rx.event
+    def handle_admin_user_action_result(self, result: str):
+        self.admin_user_loading = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.admin_user_error = "The account action response could not be read."
+            return
+
+        if data.get("status") != "ok":
+            self.admin_user_error = data.get("message", "The account action failed.")
+            return
+
+        user = data.get("user", {})
+        if data.get("profile"):
+            self._set_admin_user_profile(data["profile"], data.get("history", []))
+        elif str(user.get("id", "")) == self.admin_selected_user_id:
+            selected = dict(self.admin_selected_user)
+            selected["status"] = user.get("status", selected.get("status", ""))
+            selected["updated_at"] = user.get("updated_at", selected.get("updated_at", ""))
+            self.admin_selected_user = selected
+        self.admin_user_success = data.get("message", "Account status updated.")
+        return PortalState.load_admin_user_directory(
+            self.admin_user_page_key,
+            self.admin_user_page,
+        )
+
+    @rx.event
+    def handle_page_result(self, result: str):
+        self.loading = False
+        self.auth_checked = True
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.error_message = "The API response could not be read."
+            return
+
+        status = data.get("status")
+        if status in ("anonymous", "inactive"):
+            self._clear_user()
+            return
+        if status == "error":
+            self.error_message = data.get("message", "The page data could not be loaded.")
+            return
+        if status == "forbidden":
+            self._set_user(data)
+            self.error_message = "This page is not available for your account role."
+            return
+        if status != "ok":
+            self.error_message = "The API returned an unexpected response."
+            return
+
+        self._set_user(data)
+        spec = PAGE_SPECS[self.page_key]
+        selected = spec.get("table_resource")
+        resources = data.get("resources", {})
+        resource = resources.get(selected, {}) if selected else {}
+        if resource.get("error"):
+            self.error_message = resource["error"]
+            self.table_rows = []
+            self.total_records = 0
+            self.has_next = False
+        else:
+            self.error_message = ""
+            self.table_rows = resource.get("rows", [])
+            self.total_records = int(resource.get("count", len(self.table_rows)))
+            self.has_next = bool(resource.get("has_next", False))
+
+        table_spec = spec.get("resources", {}).get(selected, {}) if selected else {}
+        self.columns = [
+            field.replace("_", " ").title()
+            for field in table_spec.get("fields", [])
+        ]
+        self.table_grid_columns = (
+            f"repeat({max(1, len(self.columns))}, minmax(140px, 1fr))"
+        )
+        self.stats = self._build_dashboard_stats(spec, resources)
+        self.sidebar_open = False
+
+    @rx.event
+    def set_search(self, value: str):
+        self.search_text = value
+        self.current_page = 1
+
+    @rx.event
+    def toggle_sidebar(self):
+        self.sidebar_open = not self.sidebar_open
+
+    def _set_user(self, data: dict):
+        user_id = int(data.get("id") or 0)
+        if self.user_id and self.user_id != user_id:
+            self._clear_data()
+        self.authenticated = True
+        self.user_id = user_id
+        self.user_full_name = data.get("full_name", "")
+        self.user_phone = data.get("phone", "")
+        self.user_role = data.get("role", "")
+        self.user_status = data.get("account_status", "")
+
+    def _clear_user(self):
+        self.authenticated = False
+        self.user_id = 0
+        self.user_full_name = ""
+        self.user_phone = ""
+        self.user_role = ""
+        self.user_status = ""
+        self._clear_data()
+
+    def _clear_data(self):
+        self.columns = []
+        self.table_rows = []
+        self.table_grid_columns = "repeat(1, minmax(140px, 1fr))"
+        self.total_records = 0
+        self.current_page = 1
+        self.has_next = False
+        self.stats = []
+        self.search_text = ""
+        self.admin_user_rows = []
+        self.admin_user_total = 0
+        self.admin_user_page = 1
+        self.admin_user_has_next = False
+        self.admin_user_search = ""
+        self.admin_user_role_filter = "All roles"
+        self.admin_user_status_filter = "All statuses"
+        self.admin_user_loading = False
+        self.admin_user_error = ""
+        self.admin_user_success = ""
+        self.admin_current_user_id = ""
+        self.admin_selected_user_id = ""
+        self.admin_selected_user = {}
+        self.admin_user_history = []
+        self.admin_user_profile_loading = False
+        self.admin_user_profile_error = ""
+        self.admin_create_role = "DRIVER"
+        self.admin_user_page_key = "admin-users"
+
+    def _build_dashboard_stats(self, spec: dict, resources: dict) -> list[list[str]]:
+        page_key = next(
+            (key for key, candidate in PAGE_SPECS.items() if candidate is spec),
+            "",
+        )
+
+        def find_count(resource_name: str, label: str, count_index: int = 1):
+            resource = resources.get(resource_name, {})
+            if resource.get("error"):
+                return "Unavailable"
+            for row in resource.get("rows", []):
+                if len(row) > count_index and row[0] == label:
+                    try:
+                        return int(row[count_index])
+                    except (TypeError, ValueError):
+                        return 0
+            return 0
+
+        def get_total(resource_name: str):
+            if resources.get(resource_name, {}).get("error"):
+                return "Unavailable"
+            return int(resources.get(resource_name, {}).get("count", 0))
+
+        if page_key == "admin-dashboard":
+            expense_total = 0.0
+            expenses_unavailable = bool(resources.get("expenses", {}).get("error"))
+            for row in resources.get("expenses", {}).get("rows", []):
+                if len(row) > 1:
+                    try:
+                        expense_total += float(row[1])
+                    except (TypeError, ValueError):
+                        continue
+            return [
+                ["Brand Ambassadors", str(find_count("users", "BRAND_AMBASSADOR")), "All account statuses"],
+                ["SIM lines in stock", str(find_count("lines", "IN_STOCK")), "Live line-status report"],
+                ["Registered SIM lines", str(find_count("lines", "REGISTERED")), "Live line-status report"],
+                ["Vehicles", str(get_total("vehicles")), "Live fleet register"],
+                ["Trips in progress", str(find_count("trips", "IN_PROGRESS")), "Live trip-status report"],
+                [
+                    "Operational expenses",
+                    "Unavailable" if expenses_unavailable else f"KES {expense_total:,.2f}",
+                    "Non-void expense totals",
+                ],
+            ]
+        if page_key == "ambassador-dashboard":
+            return [
+                ["Allocated lines", str(get_total("lines")), "Scoped to your account"],
+                ["Field activity records", str(get_total("activities")), "Scoped to your account"],
+                ["Notifications", str(get_total("notifications")), "Scoped to your account"],
+            ]
+        if page_key == "driver-dashboard":
+            return [
+                ["Assigned trips", str(get_total("trips")), "Scoped to your account"],
+                ["Reported incidents", str(get_total("incidents")), "Scoped to your account"],
+                ["Notifications", str(get_total("notifications")), "Scoped to your account"],
+            ]
+        return []

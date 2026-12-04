@@ -1,1 +1,299 @@
-# Create your tests here.
+from apps.organisation.models import (
+    BrandAmbassadorAssignment,
+    County,
+    Outlet,
+)
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from .models import User
+
+
+class ActiveAccountPermissionTests(TestCase):
+    def test_suspended_existing_session_cannot_read_profile(self):
+        user = User.objects.create_user(
+            phone="+254700000001",
+            password="SecurePassword123!",
+            full_name="Test Driver",
+            role=User.Role.DRIVER,
+            status=User.Status.ACTIVE,
+        )
+        client = APIClient()
+        client.force_authenticate(user=user)
+
+        self.assertEqual(client.get("/api/v1/accounts/me/").status_code, 200)
+
+        user.status = User.Status.SUSPENDED
+        user.save(update_fields=["status"])
+        self.assertEqual(client.get("/api/v1/accounts/me/").status_code, 403)
+
+
+class AdministratorAccountApiTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            phone="+254700000010",
+            password="SecurePassword123!",
+            full_name="Admin One",
+            role=User.Role.ADMINISTRATOR,
+            status=User.Status.ACTIVE,
+        )
+        self.ambassador = User.objects.create_user(
+            phone="+254700000011",
+            password="SecurePassword123!",
+            full_name="Ambassador One",
+            role=User.Role.BRAND_AMBASSADOR,
+            status=User.Status.ACTIVE,
+        )
+        self.driver = User.objects.create_user(
+            phone="+254700000012",
+            password="SecurePassword123!",
+            full_name="Driver One",
+            role=User.Role.DRIVER,
+            status=User.Status.ACTIVE,
+        )
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+
+    def _create_payload(self, **overrides):
+        payload = {
+            "phone": "+254700000020",
+            "full_name": "New Account",
+            "role": User.Role.DRIVER,
+            "password": "OtherSecurePassword456!",
+            "password_confirmation": "OtherSecurePassword456!",
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_existing_session_login_flow_remains_intact(self):
+        client = APIClient()
+        response = client.post(
+            "/api/v1/accounts/login/",
+            {"phone": self.admin.phone, "password": "SecurePassword123!"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["role"], User.Role.ADMINISTRATOR)
+        self.assertNotIn("password", response.data)
+        self.assertEqual(client.get("/api/v1/accounts/me/").status_code, 200)
+
+    def test_administrator_can_list_filter_and_retrieve_user_profile(self):
+        county = County.objects.create(name="Nairobi", code="NBI")
+        outlet = Outlet.objects.create(
+            county=county,
+            name="Central Outlet",
+            code="CENTRAL",
+        )
+        BrandAmbassadorAssignment.objects.create(
+            ambassador=self.ambassador,
+            outlet=outlet,
+            effective_from="2026-01-01",
+        )
+
+        response = self.admin_client.get(
+            "/api/v1/accounts/users/",
+            {"search": "Ambassador", "role": "BRAND_AMBASSADOR", "status": "ACTIVE"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        account = response.data["results"][0]
+        self.assertEqual(account["id"], self.ambassador.pk)
+        self.assertEqual(account["organization"]["county"], "Nairobi")
+        self.assertEqual(account["organization"]["outlet"], "Central Outlet")
+        self.assertNotIn("password", account)
+
+        profile = self.admin_client.get(
+            f"/api/v1/accounts/users/{self.ambassador.pk}/"
+        )
+        self.assertEqual(profile.status_code, 200)
+        self.assertEqual(profile.data["phone"], self.ambassador.phone)
+        self.assertEqual(profile.data["role"], User.Role.BRAND_AMBASSADOR)
+
+        local_phone_search = self.admin_client.get(
+            "/api/v1/accounts/users/", {"search": "0700000011"}
+        )
+        self.assertEqual(local_phone_search.data["count"], 1)
+        self.assertEqual(
+            local_phone_search.data["results"][0]["id"],
+            self.ambassador.pk,
+        )
+
+        paginated = self.admin_client.get(
+            "/api/v1/accounts/users/", {"page_size": 1}
+        )
+        self.assertEqual(paginated.data["count"], 3)
+        self.assertEqual(len(paginated.data["results"]), 1)
+        self.assertIsNotNone(paginated.data["next"])
+
+    def test_administrator_can_retrieve_approval_history_with_actor_and_reason(self):
+        pending = User.objects.create_user(
+            phone="+254700000013",
+            password="SecurePassword123!",
+            full_name="Pending Driver",
+            role=User.Role.DRIVER,
+            status=User.Status.PENDING,
+        )
+
+        approval = self.admin_client.post(
+            f"/api/v1/accounts/approvals/{pending.pk}/",
+            {"action": "approve", "reason": "Identity documents verified."},
+            format="json",
+        )
+        self.assertEqual(approval.status_code, 200)
+
+        history = self.admin_client.get(
+            f"/api/v1/accounts/users/{pending.pk}/history/"
+        )
+        self.assertEqual(history.status_code, 200)
+        event = history.data["results"][0]
+        self.assertEqual(event["action"], "ACCOUNT_APPROVE")
+        self.assertEqual(event["actor"]["id"], self.admin.pk)
+        self.assertEqual(event["reason"], "Identity documents verified.")
+        self.assertEqual(event["previous_status"], User.Status.PENDING)
+        self.assertEqual(event["new_status"], User.Status.ACTIVE)
+        self.assertNotIn("password", event)
+
+    def test_administrator_can_create_pending_user_without_exposing_password(self):
+        password = "OtherSecurePassword456!"
+        response = self.admin_client.post(
+            "/api/v1/accounts/users/",
+            self._create_payload(password=password, password_confirmation=password),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], User.Status.PENDING)
+        account = User.objects.get(pk=response.data["id"])
+        self.assertTrue(account.check_password(password))
+        self.assertNotIn("password", response.data)
+        self.assertNotIn("password", response.content.decode().lower())
+        pending_login = APIClient().post(
+            "/api/v1/accounts/login/",
+            {"phone": account.phone, "password": password},
+            format="json",
+        )
+        self.assertEqual(pending_login.status_code, 400)
+
+        history = self.admin_client.get(
+            f"/api/v1/accounts/users/{account.pk}/history/"
+        )
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(
+            history.data["results"][0]["action"],
+            "ACCOUNT_CREATED_BY_ADMIN",
+        )
+        directory = self.admin_client.get("/api/v1/accounts/users/")
+        profile = self.admin_client.get(f"/api/v1/accounts/users/{account.pk}/")
+        for result in (response, history, directory, profile):
+            payload = result.content.decode().lower()
+            for sensitive_field in (
+                "password",
+                "last_login",
+                "is_superuser",
+                "session",
+                "token",
+            ):
+                with self.subTest(sensitive_field=sensitive_field):
+                    self.assertNotIn(sensitive_field, payload)
+
+    def test_duplicate_normalized_phone_is_rejected(self):
+        response = self.admin_client.post(
+            "/api/v1/accounts/users/",
+            self._create_payload(phone="0700000011"),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("phone", response.data.get("detail", response.data))
+
+    def test_invalid_role_phone_password_and_filters_are_rejected(self):
+        cases = [
+            ({"role": "SUPERUSER"}, "role"),
+            ({"phone": "not-a-phone"}, "phone"),
+            ({"password_confirmation": "DifferentPassword789!"}, "password_confirmation"),
+            ({"password": "short", "password_confirmation": "short"}, "password"),
+        ]
+        for overrides, field in cases:
+            with self.subTest(field=field):
+                response = self.admin_client.post(
+                    "/api/v1/accounts/users/",
+                    self._create_payload(**overrides),
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.data.get("detail", response.data))
+
+        invalid_filter = self.admin_client.get(
+            "/api/v1/accounts/users/", {"role": "SUPERUSER"}
+        )
+        self.assertEqual(invalid_filter.status_code, 400)
+
+    def test_non_administrators_cannot_access_administrative_endpoints(self):
+        endpoints = [
+            ("get", "/api/v1/accounts/users/"),
+            ("get", f"/api/v1/accounts/users/{self.driver.pk}/"),
+            ("get", f"/api/v1/accounts/users/{self.driver.pk}/history/"),
+            ("post", "/api/v1/accounts/users/"),
+            ("post", f"/api/v1/accounts/approvals/{self.driver.pk}/"),
+        ]
+        for user in (self.ambassador, self.driver):
+            client = APIClient()
+            client.force_authenticate(user=user)
+            for method, url in endpoints:
+                with self.subTest(role=user.role, method=method, url=url):
+                    if method == "get":
+                        response = client.get(url)
+                    else:
+                        response = client.post(
+                            url,
+                            self._create_payload(),
+                            format="json",
+                        )
+                    self.assertEqual(response.status_code, 403)
+
+    def test_unauthenticated_and_pending_administrator_cannot_use_directory(self):
+        anonymous_response = APIClient().get("/api/v1/accounts/users/")
+        self.assertIn(anonymous_response.status_code, (401, 403))
+        anonymous_create = APIClient().post(
+            "/api/v1/accounts/users/",
+            self._create_payload(role=User.Role.ADMINISTRATOR),
+            format="json",
+        )
+        self.assertIn(anonymous_create.status_code, (401, 403))
+
+        pending_admin = User.objects.create_user(
+            phone="+254700000015",
+            password="SecurePassword123!",
+            full_name="Pending Administrator",
+            role=User.Role.ADMINISTRATOR,
+            status=User.Status.PENDING,
+        )
+        client = APIClient()
+        client.force_authenticate(user=pending_admin)
+        self.assertEqual(client.get("/api/v1/accounts/users/").status_code, 403)
+
+    def test_pending_user_cannot_access_operational_data(self):
+        pending = User.objects.create_user(
+            phone="+254700000014",
+            password="SecurePassword123!",
+            full_name="Pending Account",
+            role=User.Role.DRIVER,
+            status=User.Status.PENDING,
+        )
+        client = APIClient()
+        client.force_authenticate(user=pending)
+
+        self.assertEqual(client.get("/api/v1/trips/").status_code, 403)
+
+    def test_administrator_cannot_change_own_account_status(self):
+        response = self.admin_client.post(
+            f"/api/v1/accounts/approvals/{self.admin.pk}/",
+            {"action": "deactivate"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.admin.refresh_from_db()
+        self.assertEqual(self.admin.status, User.Status.ACTIVE)

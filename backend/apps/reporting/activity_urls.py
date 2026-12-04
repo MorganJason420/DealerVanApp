@@ -1,5 +1,5 @@
+from common.permissions import IsActiveUser
 from rest_framework import serializers, viewsets
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.routers import DefaultRouter
 
 from .models import DailyActivitySummary, FieldActivity
@@ -15,7 +15,7 @@ class FieldActivitySerializer(serializers.ModelSerializer):
 class FieldActivityViewSet(viewsets.ModelViewSet):
     queryset = FieldActivity.objects.all()
     serializer_class = FieldActivitySerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveUser]
 
     def get_queryset(self):
         user = self.request.user
@@ -43,7 +43,7 @@ class DailySummarySerializer(serializers.ModelSerializer):
 class DailySummaryViewSet(viewsets.ModelViewSet):
     queryset = DailyActivitySummary.objects.all()
     serializer_class = DailySummarySerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveUser]
 
     def get_queryset(self):
         user = self.request.user

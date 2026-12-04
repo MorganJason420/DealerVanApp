@@ -1,6 +1,5 @@
-from common.permissions import IsAdministrator
+from common.permissions import IsActiveUser, IsAdministrator
 from rest_framework import serializers, viewsets
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.routers import DefaultRouter
 
 from .models import Line, LineBatch
@@ -25,7 +24,7 @@ class LineViewSet(viewsets.ModelViewSet):
     serializer_class = LineSerializer
 
     def get_permissions(self):
-        return [IsAdministrator()] if self.request.method != "GET" else [IsAuthenticated()]
+        return [IsAdministrator()] if self.request.method != "GET" else [IsActiveUser()]
 
     def get_queryset(self):
         u = self.request.user

@@ -1,0 +1,17 @@
+import reflex as rx
+
+from .auth_test import render_auth_test
+from .portal_pages import login_page, protected_portal_page
+from .portal_state import PAGE_SPECS, PortalState
+
+app = rx.App(stylesheets=["/dealer-van.css"])
+app.add_page(login_page, route="/", title="Sign in · DealerVanApp", on_load=PortalState.check_root)
+app.add_page(render_auth_test, route="/auth-test", title="Django Auth Test")
+
+for page_key, spec in PAGE_SPECS.items():
+    app.add_page(
+        lambda page_key=page_key: protected_portal_page(page_key),
+        route=spec["route"],
+        title=f"{spec['title']} · DealerVanApp",
+        on_load=PortalState.load_page(page_key),
+    )

@@ -1,9 +1,103 @@
+import re
+
+from apps.audit.models import AuditEvent
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from .models import User, normalize_phone
+
+
+class AdminUserFilterSerializer(serializers.Serializer):
+    search = serializers.CharField(required=False, allow_blank=True, max_length=200)
+    role = serializers.ChoiceField(required=False, choices=User.Role.choices)
+    status = serializers.ChoiceField(required=False, choices=User.Status.choices)
+
+
+class AccountApprovalSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(
+        choices=[
+            ("approve", "Approve"),
+            ("reject", "Reject"),
+            ("suspend", "Suspend"),
+            ("reactivate", "Reactivate"),
+            ("deactivate", "Deactivate"),
+        ]
+    )
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=500)
+
+
+class AdminUserSerializer(serializers.ModelSerializer):
+    organization = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = [
+            "id",
+            "full_name",
+            "phone",
+            "role",
+            "status",
+            "created_at",
+            "updated_at",
+            "organization",
+        ]
+        read_only_fields = fields
+
+    def get_organization(self, user):
+        if user.role == User.Role.BRAND_AMBASSADOR:
+            assignments = getattr(user, "_admin_active_ambassador_assignments", [])
+        elif user.role == User.Role.DRIVER:
+            assignments = getattr(user, "_admin_active_driver_assignments", [])
+        else:
+            assignments = []
+
+        if not assignments:
+            return None
+
+        assignment = assignments[0]
+        return {
+            "county": assignment.outlet.county.name,
+            "outlet": assignment.outlet.name,
+            "effective_from": assignment.effective_from.isoformat(),
+            "effective_to": (
+                assignment.effective_to.isoformat()
+                if assignment.effective_to
+                else None
+            ),
+        }
+
+
+class AccountHistoryActorSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = ["id", "full_name", "role"]
+
+
+class AccountHistorySerializer(serializers.ModelSerializer):
+    actor = AccountHistoryActorSerializer(read_only=True)
+    previous_status = serializers.SerializerMethodField()
+    new_status = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AuditEvent
+        fields = [
+            "id",
+            "action",
+            "actor",
+            "created_at",
+            "reason",
+            "previous_status",
+            "new_status",
+        ]
+        read_only_fields = fields
+
+    def get_previous_status(self, event):
+        return (event.before or {}).get("status")
+
+    def get_new_status(self, event):
+        return (event.after or {}).get("status")
 
 
 class RegistrationSerializer(serializers.Serializer):
@@ -15,6 +109,10 @@ class RegistrationSerializer(serializers.Serializer):
 
     def validate_phone(self, v):
         phone = normalize_phone(v)
+        if not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+            raise serializers.ValidationError(
+                "Enter a valid international phone number."
+            )
         if User.objects.filter(phone=phone).exists():
             raise serializers.ValidationError("A user with this phone number already exists.")
         return phone
@@ -34,6 +132,14 @@ class RegistrationSerializer(serializers.Serializer):
     def create(self, data):
         data.pop("password_confirmation")
         return User.objects.create_user(status=User.Status.PENDING, **data)
+
+
+class AdminUserCreateSerializer(RegistrationSerializer):
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=500)
+
+    def create(self, data):
+        data.pop("reason", None)
+        return super().create(data)
 
 
 class LoginSerializer(serializers.Serializer):

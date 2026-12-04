@@ -1,12 +1,11 @@
 from apps.fleet.models import ComplianceRecord, VehicleDriverAssignment, VehicleOutletAssignment
 from apps.organisation.models import DriverAssignment
-from common.permissions import IsAdministrator
+from common.permissions import IsActiveUser, IsAdministrator
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .models import Trip
@@ -25,7 +24,7 @@ class TripViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         if self.action in ("start", "complete", "abort", "retrieve", "list"):
-            return [IsAuthenticated()]
+            return [IsActiveUser()]
         return [IsAdministrator()]
 
     def get_queryset(self):
@@ -44,15 +43,30 @@ class TripViewSet(viewsets.ModelViewSet):
 
     def validate_assignment(self, trip):
         today = timezone.localdate()
-        assignment = DriverAssignment.objects.filter(driver=trip.driver, effective_from__lte=today, effective_to__isnull=True).first()
+        assignment = (
+            DriverAssignment.objects.filter(
+                driver=trip.driver,
+                effective_from__lte=today,
+            )
+            .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=today))
+            .first()
+        )
         if not assignment:
             raise serializers.ValidationError("Driver has no active outlet assignment.")
         if not VehicleOutletAssignment.objects.filter(
-            vehicle=trip.vehicle, outlet=assignment.outlet, effective_from__lte=today, effective_to__isnull=True
+            vehicle=trip.vehicle,
+            outlet=assignment.outlet,
+            effective_from__lte=today,
+        ).filter(
+            Q(effective_to__isnull=True) | Q(effective_to__gte=today)
         ).exists():
             raise serializers.ValidationError("Vehicle is not assigned to the driver outlet.")
         if not VehicleDriverAssignment.objects.filter(
-            vehicle=trip.vehicle, driver=trip.driver, effective_from__lte=today, effective_to__isnull=True
+            vehicle=trip.vehicle,
+            driver=trip.driver,
+            effective_from__lte=today,
+        ).filter(
+            Q(effective_to__isnull=True) | Q(effective_to__gte=today)
         ).exists():
             raise serializers.ValidationError("Driver is not assigned to this vehicle.")
         if trip.vehicle.status not in ("AVAILABLE", "ASSIGNED"):
