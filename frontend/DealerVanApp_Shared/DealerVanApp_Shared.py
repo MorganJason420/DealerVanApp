@@ -13,5 +13,5 @@ for page_key, spec in PAGE_SPECS.items():
         lambda page_key=page_key: protected_portal_page(page_key),
         route=spec["route"],
         title=f"{spec['title']} · DealerVanApp",
-        on_load=PortalState.load_page(page_key),
+        on_load=PortalState.check_portal_session(page_key),
     )

@@ -501,6 +501,8 @@ PAGE_SPECS = {
 class PortalState(rx.State):
     authenticated: bool = False
     auth_checked: bool = False
+    auth_error: str = ""
+    requested_page_key: str = ""
     user_id: int = 0
     user_full_name: str = ""
     user_phone: str = ""
@@ -510,6 +512,7 @@ class PortalState(rx.State):
     error_message: str = ""
     success_message: str = ""
     registration_mode: bool = False
+    registration_role: str = "DRIVER"
     page_note: str = ""
     sidebar_open: bool = False
     search_text: str = ""
@@ -654,6 +657,10 @@ class PortalState(rx.State):
         self.success_message = ""
 
     @rx.event
+    def set_registration_role(self, role: str):
+        self.registration_role = role
+
+    @rx.event
     def register(self):
         self.loading = True
         self.error_message = ""
@@ -665,7 +672,7 @@ class PortalState(rx.State):
             try {{
                 const fullName = document.getElementById('register-name')?.value.trim();
                 const phone = document.getElementById('register-phone')?.value.trim();
-                const role = document.getElementById('register-role')?.value;
+                const role = {json.dumps(self.registration_role)};
                 if (!fullName || !phone || !passwordInput?.value || !confirmationInput?.value) {{
                     return JSON.stringify({{ status: 'error', message: 'Complete every registration field.' }});
                 }}
@@ -794,6 +801,60 @@ class PortalState(rx.State):
         self._clear_user()
         self.auth_checked = True
         return rx.redirect("/")
+
+    @rx.event
+    def check_portal_session(self, page_key: str):
+        self.requested_page_key = page_key
+        self.auth_checked = False
+        self.auth_error = ""
+        script = f"""
+        (async () => {{
+            try {{
+                const response = await fetch({json.dumps(ME_URL)}, {{ credentials: 'include' }});
+                if (response.status === 401 || response.status === 403) {{
+                    return JSON.stringify({{ status: 'anonymous' }});
+                }}
+                if (!response.ok) {{
+                    return JSON.stringify({{
+                        status: 'error',
+                        message: 'Session check failed (HTTP ' + response.status + ').'
+                    }});
+                }}
+                const user = await response.json();
+                return JSON.stringify({{
+                    status: 'ok', id: user.id, full_name: user.full_name || '',
+                    phone: user.phone || '', role: user.role || '',
+                    account_status: user.status || ''
+                }});
+            }} catch (error) {{
+                return JSON.stringify({{
+                    status: 'error',
+                    message: 'Could not reach the Django API. Check the backend and CORS configuration.'
+                }});
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_portal_session)
+
+    @rx.event
+    def handle_portal_session(self, result: str):
+        self.auth_checked = True
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self._clear_user()
+            self.auth_error = "The session response could not be read."
+            return
+        if data.get("status") == "error":
+            self._clear_user()
+            self.auth_error = data.get("message", "The session could not be checked.")
+            return
+        if data.get("status") != "ok" or data.get("account_status") != "ACTIVE":
+            self._clear_user()
+            return
+        self._set_user(data)
+        if self.user_role == PAGE_SPECS[self.requested_page_key]["role"]:
+            return PortalState.load_page(self.requested_page_key)
 
     @rx.event
     def load_page(self, page_key: str, page_number: int = 1):

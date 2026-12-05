@@ -1,4 +1,5 @@
 import csv
+from datetime import datetime
 from io import BytesIO, StringIO
 from xml.sax.saxutils import escape
 
@@ -127,6 +128,20 @@ SUMMARY_FIELDS = {
     "organisation": ["activity_type", "count"],
 }
 
+REPORT_FILTERS = {
+    "users": {"county", "outlet", "user"},
+    "lines": {"county", "outlet", "user", "batch"},
+    "registrations": {"county", "outlet", "user", "batch"},
+    "trips": {"county", "outlet", "user", "vehicle", "trip"},
+    "expenses": {"county", "outlet", "user", "vehicle"},
+    "fleet": {"county", "outlet", "user", "vehicle"},
+    "maintenance": {"county", "outlet", "user", "vehicle"},
+    "compliance": {"county", "outlet", "user", "vehicle"},
+    "incidents": {"county", "outlet", "user", "vehicle"},
+    "organisation": {"county", "outlet", "user", "vehicle"},
+}
+DATE_FILTERS = {"date_from", "date_to"}
+
 
 class ReportRequestSerializer(serializers.Serializer):
     report = serializers.ChoiceField(choices=tuple(REPORT_FIELDS))
@@ -147,6 +162,13 @@ class ReportRequestSerializer(serializers.Serializer):
         if date_from and date_to and date_to < date_from:
             raise serializers.ValidationError(
                 {"date_to": "The end date must be on or after the start date."}
+            )
+        filters = set(attrs) & (DATE_FILTERS | {"county", "outlet", "user", "vehicle", "batch", "trip"})
+        allowed = (REPORT_FILTERS[attrs["report"]] | DATE_FILTERS) if attrs["detail"] else set()
+        unsupported = filters - allowed
+        if unsupported:
+            raise serializers.ValidationError(
+                {field: "This filter is not supported for the selected report view." for field in sorted(unsupported)}
             )
         return attrs
 
@@ -207,15 +229,20 @@ def _build_rows(report, params):
         queryset = _apply_date_range(queryset, "created_at", params, datetime_field=True)
         if params.get("user"):
             queryset = queryset.filter(pk=params["user"])
-        if params.get("county"):
-            queryset = queryset.filter(
-                Q(ambassador_assignments__outlet__county_id=params["county"])
-                | Q(driver_assignments__outlet__county_id=params["county"])
-            )
-        if params.get("outlet"):
-            queryset = queryset.filter(
-                Q(ambassador_assignments__outlet_id=params["outlet"])
-                | Q(driver_assignments__outlet_id=params["outlet"])
+        if params.get("county") or params.get("outlet"):
+            ambassadors = BrandAmbassadorAssignment.objects.filter(ambassador_id=OuterRef("pk"))
+            drivers = DriverAssignment.objects.filter(driver_id=OuterRef("pk"))
+            if params.get("county"):
+                ambassadors = ambassadors.filter(outlet__county_id=params["county"])
+                drivers = drivers.filter(outlet__county_id=params["county"])
+            if params.get("outlet"):
+                ambassadors = ambassadors.filter(outlet_id=params["outlet"])
+                drivers = drivers.filter(outlet_id=params["outlet"])
+            queryset = queryset.annotate(
+                _report_ambassador_match=Exists(ambassadors),
+                _report_driver_match=Exists(drivers),
+            ).filter(
+                Q(_report_ambassador_match=True) | Q(_report_driver_match=True)
             )
         return [
             {
@@ -525,6 +552,8 @@ def _build_rows(report, params):
             ),
         )
         for queryset, activity_type, user_field, vehicle_field in assignment_models:
+            if (params.get("user") and not user_field) or (params.get("vehicle") and not vehicle_field):
+                continue
             queryset = _apply_date_range(
                 queryset,
                 "created_at",
@@ -583,6 +612,8 @@ def _build_rows(report, params):
                 )
 
         activities = FieldActivity.objects.select_related("ambassador", "outlet__county")
+        if params.get("vehicle"):
+            activities = activities.none()
         activities = _apply_date_range(
             activities,
             "occurred_at",
@@ -664,6 +695,8 @@ def _summary_rows(report):
 
 
 def _safe_cell(value):
+    if isinstance(value, datetime) and timezone.is_aware(value):
+        return value.isoformat()
     if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
         return "'" + value
     return value

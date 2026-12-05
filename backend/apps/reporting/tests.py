@@ -1,5 +1,6 @@
 from datetime import timedelta
 from decimal import Decimal
+from io import BytesIO
 
 from apps.accounts.models import User
 from apps.expenses.models import Expense
@@ -20,6 +21,7 @@ from apps.organisation.models import (
 )
 from django.test import TestCase
 from django.utils import timezone
+from openpyxl import load_workbook
 from rest_framework.test import APIClient
 
 
@@ -259,3 +261,69 @@ class ReportingApiTests(TestCase):
         self.client.logout()
         anonymous = self.client.get("/api/v1/reports/", {"report": "trips"})
         self.assertEqual(anonymous.status_code, 403)
+
+    def test_unsupported_and_summary_filters_are_rejected(self):
+        for params, field in (
+            ({"report": "expenses", "detail": "true", "batch": self.batch.pk}, "batch"),
+            ({"report": "trips", "county": self.county.pk}, "county"),
+        ):
+            with self.subTest(params=params):
+                response = self.client.get("/api/v1/reports/", params)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.data.get("detail", response.data))
+
+    def test_organisation_user_and_vehicle_filters_exclude_unrelated_activity(self):
+        response = self.client.get(
+            "/api/v1/reports/",
+            {"report": "organisation", "detail": "true", "user": self.driver.pk},
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["results"])
+        self.assertTrue(all(row["user"] == self.driver.full_name for row in response.data["results"]))
+
+        response = self.client.get(
+            "/api/v1/reports/",
+            {"report": "organisation", "detail": "true", "vehicle": self.vehicle.pk},
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["results"])
+        self.assertTrue(
+            all(row["vehicle"] == self.vehicle.registration_number for row in response.data["results"])
+        )
+
+    def test_xlsx_export_supports_timezone_aware_report_timestamps(self):
+        response = self.client.get(
+            "/api/v1/reports/",
+            {"report": "users", "detail": "true", "export": "xlsx"},
+        )
+        self.assertEqual(response.status_code, 200)
+        sheet = load_workbook(BytesIO(response.content), read_only=True).active
+        rows = list(sheet.values)
+        self.assertGreater(len(rows), 1)
+        created_at = rows[1][rows[0].index("created_at")]
+        self.assertIsInstance(created_at, str)
+        self.assertIn("+", created_at)
+
+    def test_user_county_and_outlet_filters_apply_to_the_same_assignment(self):
+        other_county = County.objects.create(name="Other County", code="REPORT-OTHER")
+        other_outlet = Outlet.objects.create(
+            county=other_county, name="Other Outlet", code="REPORT-OTHER-OUTLET"
+        )
+        DriverAssignment.objects.create(
+            driver=self.driver,
+            outlet=other_outlet,
+            effective_from=timezone.localdate() - timedelta(days=90),
+            effective_to=timezone.localdate() - timedelta(days=60),
+        )
+        response = self.client.get(
+            "/api/v1/reports/",
+            {
+                "report": "users",
+                "detail": "true",
+                "user": self.driver.pk,
+                "county": self.county.pk,
+                "outlet": other_outlet.pk,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["count"], 0)

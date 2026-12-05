@@ -2,6 +2,8 @@
 
 Statuses distinguish implementation, automated/local tests, and live verification. `LIVE VERIFIED` requires an actual application integration run, not compilation or automated tests.
 
+**Database status correction (5 December 2026):** The seven previously pending documents, fleet, and trips migrations are now recorded as applied on the configured `dealervanapp` database. Their expected columns, indexes, constraints, and trip-history table were observed, with FORCE RLS and the audit trigger still enabled. The actor and backup/restore verification preceding their application are unknown. Earlier entries below describing those migrations as pending describe the state before this observation, not the current database state.
+
 ## Module 1 — Organisation management
 
 - **Overall status:** TESTED
@@ -139,3 +141,11 @@ Statuses distinguish implementation, automated/local tests, and live verificatio
 - **Database safety:** Test migrations ran only against the retained test database. No migration was applied to the operational `dealervanapp` database. Fleet and other pending migrations remain blocked until a full PostgreSQL backup is restored and verified on a disposable database.
 - **Browser/live verification:** NOT RUN. No browser automation client was available in this session; export compilation does not prove browser behavior or live API integration.
 - **Production readiness:** NOT VERIFIED. Backup/restore, pending operational migrations, storage deployment configuration, live PostgreSQL/RLS, and browser workflows remain release gates.
+
+## Follow-up — Reporting and frontend reliability
+
+- **Reporting backend:** Unsupported filters and filters on grouped summaries are rejected rather than silently ignored. Organisation reports no longer include rows unrelated to a requested user or vehicle, and combined user county/outlet filters must match the same assignment. XLSX exports serialize timezone-aware timestamps as ISO 8601 strings.
+- **Frontend:** Report pages show only the filters supported by each report, and exports use the last successfully applied filters. Registration uses the selected role instead of reading a value from the select trigger. Protected pages now check the session before loading page-specific state, including on direct navigation and refresh.
+- **Automated verification:** `TESTING=true python manage.py test apps.reporting.tests --verbosity 1` passed eight tests using an isolated in-memory SQLite database. This does not establish PostgreSQL integration. Django `check`, `makemigrations --check --dry-run`, targeted Ruff `E`, `F`, and `I` checks, `git diff --check`, and Pylance syntax checks passed.
+- **Frontend verification blocker:** The Windows Application Control policy blocked `frontend\\.venv\\Scripts\\reflex.exe`, so this follow-up could not be compiled with Reflex. An existing frontend page on port 3000 was reachable, but its Reflex backend on port 8100 was unavailable; the browser displayed a WebSocket connection error. The new frontend changes and role workflows are not browser-verified.
+- **Remaining:** Obtain an authorized complete database and media backup and verify a restore; verify storage and browser role journeys; resolve the blocked Reflex executable through the system administrator; rerun frontend compilation and investigate the earlier SSR timeout once authorized. Automatic operational notifications, recovery password-change enforcement, labelled report selectors, and production readiness remain incomplete.
