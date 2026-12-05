@@ -63,6 +63,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -108,6 +109,9 @@ DATABASES = {
             "PASSWORD": env("POSTGRES_PASSWORD", default=""),
             "HOST": env("POSTGRES_HOST", default="127.0.0.1"),
             "PORT": env("POSTGRES_PORT", default="5432"),
+            "OPTIONS": {
+    "sslmode": "require",
+},
         }
     )
 }
@@ -180,6 +184,7 @@ SESSION_COOKIE_AGE = env.int("SESSION_COOKIE_AGE", default=28800)
 SESSION_SAVE_EVERY_REQUEST = True
 
 SECURE_SSL_REDIRECT = env.bool("SECURE_SSL_REDIRECT", default=False)
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https"),
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "DENY"
 
@@ -220,8 +225,8 @@ if STORAGE_BACKEND == "s3":
             },
         },
         "staticfiles": {
-            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
-        },
+            "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+},
     }
 else:
     DEFAULT_FILE_STORAGE = "django.core.files.storage.FileSystemStorage"
