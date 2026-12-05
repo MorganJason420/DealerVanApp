@@ -18,7 +18,8 @@ button, input { font: inherit; }
 .app-sidebar { width: 252px; flex: 0 0 252px; min-height: 100vh; background: var(--navy-strong); color: #fff; }
 .sidebar-content { min-height: 100vh; padding: 22px 15px 16px; }
 .brand-block { min-height: 43px; padding: 0 8px; }
-.brand-icon { display: flex; width: 36px; height: 36px; align-items: center; justify-content: center; border-radius: 8px; background: #dcecf4; color: var(--navy); }
+.brand-logo { display: block; width: 36px; height: 36px; object-fit: contain; }
+.brand-icon { display: flex; width: 36px; height: 36px; align-items: center; justify-content: center; border-radius: 8px; background: #dcecf4; color: var(--navy); overflow: hidden; padding: 3px; }
 .brand-mark { font-size: 19px; font-weight: 800; line-height: 1; }
 .brand-name { color: #fff; font-size: 17px; font-weight: 700; letter-spacing: -.3px; }
 .brand-caption { color: #a9bacd; font-size: 9px; font-weight: 700; letter-spacing: 1.4px; }
