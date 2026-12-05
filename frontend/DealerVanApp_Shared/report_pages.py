@@ -2,6 +2,19 @@ import reflex as rx
 
 from .report_state import ReportingState
 
+REPORT_PAGE_FILTERS = {
+    "admin-report-users": {"county", "outlet", "user"},
+    "admin-report-lines": {"county", "outlet", "user", "batch"},
+    "admin-report-registrations": {"county", "outlet", "user", "batch"},
+    "admin-report-trips": {"county", "outlet", "user", "vehicle", "trip"},
+    "admin-report-expenses": {"county", "outlet", "user", "vehicle"},
+    "admin-report-fleet": {"county", "outlet", "user", "vehicle"},
+    "admin-report-maintenance": {"county", "outlet", "user", "vehicle"},
+    "admin-report-compliance": {"county", "outlet", "user", "vehicle"},
+    "admin-report-incidents": {"county", "outlet", "user", "vehicle"},
+    "admin-report-organisation": {"county", "outlet", "user", "vehicle"},
+}
+
 
 def _filter_input(label: str, placeholder: str, value, on_change, input_type: str = "text"):
     return rx.vstack(
@@ -16,6 +29,14 @@ def _filter_input(label: str, placeholder: str, value, on_change, input_type: st
         align="stretch",
         spacing="1",
         class_name="form-field",
+    )
+
+
+def _export_button(label: str, url) -> rx.Component:
+    return rx.cond(
+        ReportingState.loading | (ReportingState.error != "") | ~ReportingState.has_applied_report,
+        rx.button(label, is_disabled=True, class_name="secondary-button"),
+        rx.link(rx.button(label, class_name="secondary-button"), href=url, is_external=True),
     )
 
 
@@ -72,7 +93,22 @@ def _report_table() -> rx.Component:
     )
 
 
-def reporting_page() -> rx.Component:
+def reporting_page(page_key: str) -> rx.Component:
+    available = REPORT_PAGE_FILTERS[page_key]
+    filters = [
+        _filter_input("From date", "", ReportingState.date_from, ReportingState.set_date_from, "date"),
+        _filter_input("To date", "", ReportingState.date_to, ReportingState.set_date_to, "date"),
+    ]
+    for key, label, value, setter in (
+        ("county", "County ID", ReportingState.county, ReportingState.set_county),
+        ("outlet", "Outlet ID", ReportingState.outlet, ReportingState.set_outlet),
+        ("user", "User ID", ReportingState.user, ReportingState.set_user),
+        ("vehicle", "Vehicle ID", ReportingState.vehicle, ReportingState.set_vehicle),
+        ("batch", "SIM batch ID", ReportingState.batch, ReportingState.set_batch),
+        ("trip", "Trip ID", ReportingState.trip, ReportingState.set_trip),
+    ):
+        if key in available:
+            filters.append(_filter_input(label, label, value, setter))
     return rx.vstack(
         rx.box(
             rx.vstack(
@@ -82,14 +118,7 @@ def reporting_page() -> rx.Component:
                     class_name="section-subtitle",
                 ),
                 rx.grid(
-                    _filter_input("From date", "", ReportingState.date_from, ReportingState.set_date_from, "date"),
-                    _filter_input("To date", "", ReportingState.date_to, ReportingState.set_date_to, "date"),
-                    _filter_input("County ID", "County ID", ReportingState.county, ReportingState.set_county),
-                    _filter_input("Outlet ID", "Outlet ID", ReportingState.outlet, ReportingState.set_outlet),
-                    _filter_input("User ID", "User ID", ReportingState.user, ReportingState.set_user),
-                    _filter_input("Vehicle ID", "Vehicle ID", ReportingState.vehicle, ReportingState.set_vehicle),
-                    _filter_input("SIM batch ID", "Batch ID", ReportingState.batch, ReportingState.set_batch),
-                    _filter_input("Trip ID", "Trip ID", ReportingState.trip, ReportingState.set_trip),
+                    *filters,
                     class_name="form-grid",
                 ),
                 rx.hstack(
@@ -99,21 +128,9 @@ def reporting_page() -> rx.Component:
                         is_disabled=ReportingState.loading,
                         class_name="primary-button",
                     ),
-                    rx.link(
-                        rx.button("CSV", class_name="secondary-button"),
-                        href=ReportingState.csv_url,
-                        is_external=True,
-                    ),
-                    rx.link(
-                        rx.button("XLSX", class_name="secondary-button"),
-                        href=ReportingState.xlsx_url,
-                        is_external=True,
-                    ),
-                    rx.link(
-                        rx.button("PDF", class_name="secondary-button"),
-                        href=ReportingState.pdf_url,
-                        is_external=True,
-                    ),
+                    _export_button("CSV", ReportingState.csv_url),
+                    _export_button("XLSX", ReportingState.xlsx_url),
+                    _export_button("PDF", ReportingState.pdf_url),
                     rx.spacer(),
                     rx.text(ReportingState.count, " records", class_name="pagination-label"),
                     align="center",

@@ -26,6 +26,8 @@ class ReportingState(rx.State):
     error: str = ""
     fields: list[str] = rx.field(default_factory=list)
     rows: list[list[str]] = rx.field(default_factory=list)
+    applied_filters: dict[str, str] = rx.field(default_factory=dict)
+    has_applied_report: bool = False
     count: int = 0
     date_from: str = ""
     date_to: str = ""
@@ -52,12 +54,16 @@ class ReportingState(rx.State):
             self.trip = ""
         self.page_key = page_key
         self.report = REPORTS_BY_PAGE[page_key]
+        self.applied_filters = {}
+        self.has_applied_report = False
         self.loading = True
         self.error = ""
         return ReportingState.fetch_report()
 
     @rx.event
     def fetch_report(self):
+        self.loading = True
+        self.error = ""
         filters = {
             "report": self.report,
             "detail": "true",
@@ -100,7 +106,8 @@ class ReportingState(rx.State):
                     status: 'ok',
                     fields,
                     rows: rows.map((row) => fields.map((field) => format(row[field]))),
-                    count: Number(data.count || 0)
+                    count: Number(data.count || 0),
+                    filters: {json.dumps(filters)}
                 }});
             }} catch (error) {{
                 return JSON.stringify({{
@@ -131,6 +138,8 @@ class ReportingState(rx.State):
         self.fields = data.get("fields", [])
         self.rows = data.get("rows", [])
         self.count = data.get("count", len(self.rows))
+        self.applied_filters = data.get("filters", {})
+        self.has_applied_report = True
 
     @rx.var
     def table_grid_columns(self) -> str:
@@ -149,15 +158,8 @@ class ReportingState(rx.State):
         return self._export_url("pdf")
 
     def _export_url(self, export: str) -> str:
-        params = {
-            "report": self.report,
-            "detail": "true",
-            "export": export,
-        }
-        for key in ("date_from", "date_to", "county", "outlet", "user", "vehicle", "batch", "trip"):
-            value = getattr(self, key).strip()
-            if value:
-                params[key] = value
+        params = dict(self.applied_filters)
+        params["export"] = export
         return f"{API_BASE}/api/v1/reports/?{urlencode(params)}"
 
     @rx.event
