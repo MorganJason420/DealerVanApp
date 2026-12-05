@@ -3,7 +3,7 @@ import os
 
 import reflex as rx
 
-API_BASE = os.environ.get("DEALERVAN_API_URL", "").rstrip("/")
+API_BASE = os.environ.get("DEALERVAN_API_URL", "http://localhost:8000").rstrip("/")
 ME_URL = f"{API_BASE}/api/v1/accounts/me/"
 CSRF_URL = f"{API_BASE}/api/v1/accounts/csrf-token/"
 LOGIN_URL = f"{API_BASE}/api/v1/accounts/login/"
