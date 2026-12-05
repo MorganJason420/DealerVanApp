@@ -131,7 +131,7 @@ def _sidebar(role: str, active_key: str) -> rx.Component:
     return rx.box(
         rx.vstack(
             rx.hstack(
-                rx.box(rx.text("D", class_name="brand-mark"), class_name="brand-icon"),
+                rx.box(rx.image(src="/dealervan-logo.png", alt="DealerVanApp", class_name="brand-logo"), class_name="brand-icon"),
                 rx.vstack(
                     rx.text("DealerVan", class_name="brand-name"),
                     rx.text("OPERATIONS", class_name="brand-caption"),
@@ -1048,7 +1048,7 @@ def login_page() -> rx.Component:
     return rx.box(
         rx.box(
             rx.hstack(
-                rx.box(rx.text("D", class_name="brand-mark"), class_name="brand-icon"),
+                rx.box(rx.image(src="/dealervan-logo.png", alt="DealerVanApp", class_name="brand-logo"), class_name="brand-icon"),
                 rx.vstack(
                     rx.text("DealerVan", class_name="brand-name"),
                     rx.text("OPERATIONS", class_name="brand-caption"),
