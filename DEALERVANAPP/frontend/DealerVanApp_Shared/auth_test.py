@@ -22,7 +22,10 @@ from typing import Optional
 import reflex as rx
 
 # Django API configuration
-DJANGO_API_BASE = "http://localhost:8000"
+from .portal_state import API_BASE
+
+DJANGO_API_BASE = API_BASE
+
 
 CSRF_ENDPOINT = f"{DJANGO_API_BASE}/api/v1/accounts/csrf-token/"
 LOGIN_ENDPOINT = f"{DJANGO_API_BASE}/api/v1/accounts/login/"
