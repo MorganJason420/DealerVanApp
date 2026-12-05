@@ -6,12 +6,23 @@ class ActorContextMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        return self.get_response(request)
+        if connection.vendor != "postgresql":
+            return self.get_response(request)
 
-    def process_view(self, request, view_func, view_args, view_kwargs):
-        actor_id = str(request.user.pk) if getattr(request, "user", None) and request.user.is_authenticated else "0"
-        actor_role = getattr(getattr(request, "user", None), "role", "")
-        if connection.vendor == "postgresql":
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT set_config('dealervan.actor_id', %s, true)", [actor_id])
-                cursor.execute("SELECT set_config('dealervan.actor_role', %s, true)", [actor_role])
+        self._set_actor("0", "")
+        try:
+            user = getattr(request, "user", None)
+            if user and user.is_authenticated:
+                self._set_actor(str(user.pk), getattr(user, "role", ""))
+            return self.get_response(request)
+        finally:
+            self._set_actor("0", "")
+
+    @staticmethod
+    def _set_actor(actor_id, actor_role):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT set_config('dealervan.actor_id', %s, false), "
+                "set_config('dealervan.actor_role', %s, false)",
+                [actor_id, actor_role],
+            )

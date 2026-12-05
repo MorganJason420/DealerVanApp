@@ -1,3 +1,4 @@
+from apps.audit.models import AuditEvent
 from apps.organisation.models import (
     BrandAmbassadorAssignment,
     County,
@@ -77,6 +78,39 @@ class AdministratorAccountApiTests(TestCase):
         self.assertEqual(response.data["role"], User.Role.ADMINISTRATOR)
         self.assertNotIn("password", response.data)
         self.assertEqual(client.get("/api/v1/accounts/me/").status_code, 200)
+
+    def test_public_registration_creates_pending_non_administrator_account(self):
+        response = APIClient().post(
+            "/api/v1/accounts/register/",
+            {
+                "phone": "+254700000099",
+                "full_name": "New Ambassador",
+                "role": User.Role.BRAND_AMBASSADOR,
+                "password": "RegistrationPassword789!",
+                "password_confirmation": "RegistrationPassword789!",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        registered = User.objects.get(phone="+254700000099")
+        self.assertEqual(registered.status, User.Status.PENDING)
+        self.assertTrue(registered.check_password("RegistrationPassword789!"))
+        self.assertNotIn("password", response.content.decode().lower())
+
+        administrator_registration = APIClient().post(
+            "/api/v1/accounts/register/",
+            {
+                "phone": "+254700000098",
+                "full_name": "Public Administrator",
+                "role": User.Role.ADMINISTRATOR,
+                "password": "RegistrationPassword789!",
+                "password_confirmation": "RegistrationPassword789!",
+            },
+            format="json",
+        )
+        self.assertEqual(administrator_registration.status_code, 400)
+        self.assertFalse(User.objects.filter(phone="+254700000098").exists())
 
     def test_administrator_can_list_filter_and_retrieve_user_profile(self):
         county = County.objects.create(name="Nairobi", code="NBI")
@@ -237,6 +271,7 @@ class AdministratorAccountApiTests(TestCase):
             ("get", f"/api/v1/accounts/users/{self.driver.pk}/history/"),
             ("post", "/api/v1/accounts/users/"),
             ("post", f"/api/v1/accounts/approvals/{self.driver.pk}/"),
+            ("post", f"/api/v1/accounts/users/{self.driver.pk}/password-reset/"),
         ]
         for user in (self.ambassador, self.driver):
             client = APIClient()
@@ -297,3 +332,79 @@ class AdministratorAccountApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.admin.refresh_from_db()
         self.assertEqual(self.admin.status, User.Status.ACTIVE)
+
+    def test_administrator_can_set_an_audited_temporary_password(self):
+        response = self.admin_client.post(
+            f"/api/v1/accounts/users/{self.driver.pk}/password-reset/",
+            {
+                "password": "TemporaryRecovery789!",
+                "password_confirmation": "TemporaryRecovery789!",
+                "reason": "Identity verified in person.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.driver.refresh_from_db()
+        self.assertTrue(self.driver.check_password("TemporaryRecovery789!"))
+        self.assertNotIn("TemporaryRecovery789!", response.content.decode())
+        event = AuditEvent.objects.get(
+            action="ACCOUNT_PASSWORD_RESET_BY_ADMIN",
+            target_id=str(self.driver.pk),
+        )
+        self.assertEqual(event.actor_id, self.admin.pk)
+        self.assertEqual(event.reason, "Identity verified in person.")
+        self.assertNotIn("password", str(event.before).lower())
+        self.assertNotIn("password", str(event.after).lower())
+
+        invalid = self.admin_client.post(
+            f"/api/v1/accounts/users/{self.driver.pk}/password-reset/",
+            {
+                "password": "short",
+                "password_confirmation": "different",
+                "reason": "Invalid reset attempt.",
+            },
+            format="json",
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(AuditEvent.objects.filter(action="ACCOUNT_PASSWORD_RESET_BY_ADMIN").count(), 1)
+
+        self_reset = self.admin_client.post(
+            f"/api/v1/accounts/users/{self.admin.pk}/password-reset/",
+            {
+                "password": "AnotherTemporaryPassword789!",
+                "password_confirmation": "AnotherTemporaryPassword789!",
+                "reason": "Must use the account password change flow.",
+            },
+            format="json",
+        )
+        self.assertEqual(self_reset.status_code, 400)
+
+    def test_password_change_keeps_current_session_and_records_no_secret(self):
+        client = APIClient()
+        login = client.post(
+            "/api/v1/accounts/login/",
+            {"phone": self.driver.phone, "password": "SecurePassword123!"},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200)
+
+        response = client.post(
+            "/api/v1/accounts/password/change/",
+            {
+                "current_password": "SecurePassword123!",
+                "new_password": "UpdatedPassword789!",
+                "confirmation": "UpdatedPassword789!",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(client.get("/api/v1/accounts/me/").status_code, 200)
+        self.driver.refresh_from_db()
+        self.assertTrue(self.driver.check_password("UpdatedPassword789!"))
+        event = AuditEvent.objects.get(
+            action="ACCOUNT_PASSWORD_CHANGED",
+            target_id=str(self.driver.pk),
+        )
+        self.assertNotIn("password", str(event.before).lower())
+        self.assertNotIn("password", str(event.after).lower())

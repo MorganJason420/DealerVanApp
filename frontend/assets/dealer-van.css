@@ -93,6 +93,15 @@ button, input { font: inherit; }
 .admin-user-reason { padding: 2px 4px; }
 .account-profile-grid { width: 100%; padding: 15px; border: 1px solid var(--line); border-radius: 7px; background: #fbfcfd; }
 .account-history-content { min-width: 900px; }
+.line-form-panel { padding: 18px; }
+.line-textarea { min-height: 100px; padding: 10px 11px; resize: vertical; }
+.line-toolbar { flex-wrap: wrap; }
+.line-table-row { min-width: 1030px; }
+.line-scanner-toolbar { flex-wrap: wrap; }
+.line-scanner-preview { width: min(100%, 520px); overflow: hidden; border-radius: 7px; background: #101828; }
+.line-scanner-preview:empty { display: none; }
+.line-scanner-preview video { display: block; object-fit: cover; }
+.line-activation-checkbox { width: 18px; height: 18px; accent-color: var(--blue); }
 .mobile-menu-button { display: none; width: 36px; height: 36px; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--navy); }
 .full-state { display: flex; min-height: 100vh; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; }
 .login-page { display: flex; min-height: 100vh; align-items: center; justify-content: center; padding: 24px; background: #eef2f6; }

@@ -1,8 +1,9 @@
 import json
+import os
 
 import reflex as rx
 
-API_BASE = "http://localhost:8000"
+API_BASE = os.environ.get("DEALERVAN_API_URL", "").rstrip("/")
 ME_URL = f"{API_BASE}/api/v1/accounts/me/"
 CSRF_URL = f"{API_BASE}/api/v1/accounts/csrf-token/"
 LOGIN_URL = f"{API_BASE}/api/v1/accounts/login/"
@@ -97,7 +98,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "lines",
-        "note": "Inventory is live. The backend does not currently expose allocation, transfer, or registration actions.",
+        "note": "",
     },
     "admin-batches": {
         "route": "/admin/batches",
@@ -111,7 +112,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "batches",
-        "note": "The batches API supports administrator access; import and editing workflows are not implemented in this frontend.",
+        "note": "",
     },
     "admin-vehicles": {
         "route": "/admin/vehicles",
@@ -209,7 +210,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "documents",
-        "note": "Document metadata is live. Upload, expiry tracking, and document-category management are not implemented here.",
+        "note": "",
     },
     "admin-notifications": {
         "route": "/admin/notifications",
@@ -223,55 +224,84 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "notifications",
-        "note": "The API returns notifications for the current account and supports read actions.",
+        "note": "",
+    },
+    "admin-password": {
+        "route": "/admin/password",
+        "title": "Change password",
+        "description": "Update the password for your Administrator account.",
+        "role": "ADMINISTRATOR",
+        "resources": {},
     },
     "admin-report-users": {
         "route": "/admin/reports/users",
         "title": "User report",
-        "description": "Account counts grouped by role.",
+        "description": "Detailed user accounts with organisation and date filters.",
         "role": "ADMINISTRATOR",
         "export_report": "users",
-        "resources": {
-            "report": {"path": "/api/v1/reports/?report=users", "fields": ["role", "count"]}
-        },
-        "table_resource": "report",
-        "note": "The report API supports role totals; account-status breakdowns and PDF export are unavailable.",
     },
     "admin-report-lines": {
         "route": "/admin/reports/lines",
         "title": "SIM report",
-        "description": "SIM lines grouped by inventory status.",
+        "description": "SIM inventory with allocation, batch and registration filters.",
         "role": "ADMINISTRATOR",
         "export_report": "lines",
-        "resources": {
-            "report": {"path": "/api/v1/reports/?report=lines", "fields": ["status", "count"]}
-        },
-        "table_resource": "report",
-        "note": "Live report data. CSV and XLSX are supported by the backend; PDF export is not.",
+    },
+    "admin-report-registrations": {
+        "route": "/admin/reports/registrations",
+        "title": "SIM registration report",
+        "description": "Registration activity with date, user, batch and organisation filters.",
+        "role": "ADMINISTRATOR",
+        "export_report": "registrations",
     },
     "admin-report-trips": {
         "route": "/admin/reports/trips",
         "title": "Trip report",
-        "description": "Trips grouped by status.",
+        "description": "Trip details with date, county, outlet, driver, vehicle and trip filters.",
         "role": "ADMINISTRATOR",
         "export_report": "trips",
-        "resources": {
-            "report": {"path": "/api/v1/reports/?report=trips", "fields": ["status", "count"]}
-        },
-        "table_resource": "report",
-        "note": "Live report data. CSV and XLSX are supported by the backend; PDF export is not.",
     },
     "admin-report-expenses": {
         "route": "/admin/reports/expenses",
         "title": "Expense report",
-        "description": "Non-void expense totals grouped by category.",
+        "description": "Expense details with date, outlet, user and vehicle filters.",
         "role": "ADMINISTRATOR",
         "export_report": "expenses",
-        "resources": {
-            "report": {"path": "/api/v1/reports/?report=expenses", "fields": ["category", "total"]}
-        },
-        "table_resource": "report",
-        "note": "Live report data. CSV and XLSX are supported by the backend; PDF export is not.",
+    },
+    "admin-report-fleet": {
+        "route": "/admin/reports/fleet",
+        "title": "Fleet report",
+        "description": "Vehicle status and assignment details.",
+        "role": "ADMINISTRATOR",
+        "export_report": "fleet",
+    },
+    "admin-report-maintenance": {
+        "route": "/admin/reports/maintenance",
+        "title": "Maintenance report",
+        "description": "Service and repair history by vehicle, driver and date.",
+        "role": "ADMINISTRATOR",
+        "export_report": "maintenance",
+    },
+    "admin-report-compliance": {
+        "route": "/admin/reports/compliance",
+        "title": "Compliance report",
+        "description": "Insurance, inspection and licensing expiry records.",
+        "role": "ADMINISTRATOR",
+        "export_report": "compliance",
+    },
+    "admin-report-incidents": {
+        "route": "/admin/reports/incidents",
+        "title": "Incident report",
+        "description": "Vehicle incident records and their statuses.",
+        "role": "ADMINISTRATOR",
+        "export_report": "incidents",
+    },
+    "admin-report-organisation": {
+        "route": "/admin/reports/organisation",
+        "title": "Organisation activity report",
+        "description": "Organisation assignments and recorded field activity.",
+        "role": "ADMINISTRATOR",
+        "export_report": "organisation",
     },
     "admin-audit": {
         "route": "/admin/audit",
@@ -307,7 +337,7 @@ PAGE_SPECS = {
             },
         },
         "table_resource": "lines",
-        "note": "The APIs scope lines, field activities, and notifications to the signed-in account. Registration and activity-entry endpoints are not available in the frontend.",
+        "note": "",
     },
     "ambassador-lines": {
         "route": "/ambassador/lines",
@@ -321,7 +351,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "lines",
-        "note": "The backend scopes this list to your account. No SIM registration endpoint is currently implemented.",
+        "note": "",
     },
     "ambassador-activities": {
         "route": "/ambassador/activities",
@@ -363,7 +393,14 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "notifications",
-        "note": "The API returns notifications for the current account.",
+        "note": "",
+    },
+    "ambassador-password": {
+        "route": "/ambassador/password",
+        "title": "Change password",
+        "description": "Update the password for your Brand Ambassador account.",
+        "role": "BRAND_AMBASSADOR",
+        "resources": {},
     },
     "ambassador-registration": {
         "route": "/ambassador/register-sim",
@@ -371,7 +408,7 @@ PAGE_SPECS = {
         "description": "Register an allocated SIM line.",
         "role": "BRAND_AMBASSADOR",
         "resources": {},
-        "note": "The backend has no SIM registration endpoint or registration serializer, so this workflow is intentionally unavailable rather than simulated.",
+        "note": "",
     },
     "driver-dashboard": {
         "route": "/driver",
@@ -428,8 +465,14 @@ PAGE_SPECS = {
         "title": "Assigned vehicle",
         "description": "Vehicle details for your current assignment.",
         "role": "DRIVER",
-        "resources": {},
-        "note": "The backend has no driver-scoped vehicle or assignment endpoint. This page does not query the unscoped fleet list.",
+        "resources": {
+            "vehicles": {
+                "path": "/api/v1/fleet/vehicles/",
+                "fields": ["id", "registration_number", "make", "model", "year", "vehicle_type", "status"],
+            }
+        },
+        "table_resource": "vehicles",
+        "note": "Vehicle results are scoped to active assignments for the signed-in Driver.",
     },
     "driver-notifications": {
         "route": "/driver/notifications",
@@ -443,7 +486,14 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "notifications",
-        "note": "The API returns notifications for the current account.",
+        "note": "",
+    },
+    "driver-password": {
+        "route": "/driver/password",
+        "title": "Change password",
+        "description": "Update the password for your Driver account.",
+        "role": "DRIVER",
+        "resources": {},
     },
 }
 
@@ -458,6 +508,8 @@ class PortalState(rx.State):
     user_status: str = ""
     loading: bool = False
     error_message: str = ""
+    success_message: str = ""
+    registration_mode: bool = False
     page_note: str = ""
     sidebar_open: bool = False
     search_text: str = ""
@@ -486,6 +538,8 @@ class PortalState(rx.State):
     admin_user_history: list[list[str]] = rx.field(default_factory=list)
     admin_user_profile_loading: bool = False
     admin_user_profile_error: str = ""
+    admin_user_profile_success: str = ""
+    admin_password_reset_error: str = ""
     admin_create_role: str = "DRIVER"
 
     @rx.var
@@ -553,6 +607,7 @@ class PortalState(rx.State):
     def login(self):
         self.loading = True
         self.error_message = ""
+        self.success_message = ""
         script = f"""
         (async () => {{
             const passwordInput = document.getElementById('login-password');
@@ -593,6 +648,90 @@ class PortalState(rx.State):
         return rx.call_script(script, callback=PortalState.handle_login_result)
 
     @rx.event
+    def toggle_registration(self):
+        self.registration_mode = not self.registration_mode
+        self.error_message = ""
+        self.success_message = ""
+
+    @rx.event
+    def register(self):
+        self.loading = True
+        self.error_message = ""
+        self.success_message = ""
+        script = f"""
+        (async () => {{
+            const passwordInput = document.getElementById('register-password');
+            const confirmationInput = document.getElementById('register-password-confirmation');
+            try {{
+                const fullName = document.getElementById('register-name')?.value.trim();
+                const phone = document.getElementById('register-phone')?.value.trim();
+                const role = document.getElementById('register-role')?.value;
+                if (!fullName || !phone || !passwordInput?.value || !confirmationInput?.value) {{
+                    return JSON.stringify({{ status: 'error', message: 'Complete every registration field.' }});
+                }}
+                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
+                if (!csrfResponse.ok) {{
+                    return JSON.stringify({{ status: 'error', message: 'Could not obtain a CSRF token.' }});
+                }}
+                const csrf = await csrfResponse.json();
+                const response = await fetch({json.dumps(API_BASE + "/api/v1/accounts/register/")}, {{
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {{ 'Content-Type': 'application/json', 'X-CSRFToken': csrf.csrfToken }},
+                    body: JSON.stringify({{
+                        full_name: fullName,
+                        phone,
+                        role,
+                        password: passwordInput.value,
+                        password_confirmation: confirmationInput.value
+                    }})
+                }});
+                let data = {{}};
+                try {{ data = await response.json(); }} catch (error) {{ data = {{}}; }}
+                if (!response.ok) {{
+                    const detail = data.detail;
+                    const messages = detail && typeof detail === 'object'
+                        ? Object.values(detail).flat(Infinity)
+                        : Object.values(data).flat(Infinity);
+                    return JSON.stringify({{
+                        status: 'error',
+                        message: (typeof detail === 'string' && detail) ||
+                            (messages.length ? String(messages[0]) :
+                            'Registration failed (HTTP ' + response.status + ').')
+                    }});
+                }}
+                return JSON.stringify({{ status: 'registered' }});
+            }} catch (error) {{
+                return JSON.stringify({{
+                    status: 'error',
+                    message: 'Could not reach the Django API. Check the backend and CORS configuration.'
+                }});
+            }} finally {{
+                if (passwordInput) passwordInput.value = '';
+                if (confirmationInput) confirmationInput.value = '';
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_registration_result)
+
+    @rx.event
+    def handle_registration_result(self, result: str):
+        self.loading = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.error_message = "The registration response could not be read."
+            return
+        if data.get("status") != "registered":
+            self.error_message = data.get("message", "Registration failed.")
+            return
+        self.registration_mode = False
+        self.error_message = ""
+        self.success_message = (
+            "Registration submitted. An Administrator must approve your account before you can sign in."
+        )
+
+    @rx.event
     def handle_login_result(self, result: str):
         self.loading = False
         self.auth_checked = True
@@ -615,6 +754,7 @@ class PortalState(rx.State):
 
         self._set_user(data)
         self.error_message = ""
+        self.success_message = ""
         return rx.redirect(ROLE_HOME[role])
 
     @rx.event
@@ -657,10 +797,57 @@ class PortalState(rx.State):
 
     @rx.event
     def load_page(self, page_key: str, page_number: int = 1):
+        if page_key.startswith("admin-report-"):
+            from .report_state import ReportingState
+
+            return ReportingState.load_report(page_key)
+        if page_key in (
+            "admin-vehicles",
+            "admin-maintenance",
+            "admin-compliance",
+            "driver-vehicle",
+        ):
+            from .fleet_state import FleetState
+
+            return FleetState.load_page(page_key, page_number)
+        if page_key in (
+            "admin-lines",
+            "admin-batches",
+            "ambassador-lines",
+            "ambassador-registration",
+        ):
+            from .line_state import LineState
+
+            return LineState.load_page(page_key, page_number)
         if page_key in ("admin-counties", "admin-organisation"):
             from .organisation_state import OrganisationState
 
             return OrganisationState.load_page(page_key)
+        if page_key in (
+            "admin-trips",
+            "admin-incidents",
+            "driver-trips",
+            "driver-incidents",
+        ):
+            from .operations_state import OperationsState
+
+            return OperationsState.load_page(page_key, page_number)
+        if page_key == "admin-expenses":
+            from .expense_state import ExpenseState
+
+            return ExpenseState.load_page(page_number)
+        if page_key == "admin-documents":
+            from .document_state import DocumentState
+
+            return DocumentState.load_page(page_number)
+        if page_key in (
+            "admin-notifications",
+            "ambassador-notifications",
+            "driver-notifications",
+        ):
+            from .notification_state import NotificationState
+
+            return NotificationState.load_page(page_key, page_number)
         if page_key in ("admin-users", "admin-approvals"):
             return PortalState.load_admin_user_directory(page_key, page_number)
 
@@ -926,6 +1113,8 @@ class PortalState(rx.State):
         self.admin_selected_user_id = user_id
         self.admin_user_profile_loading = True
         self.admin_user_profile_error = ""
+        self.admin_user_profile_success = ""
+        self.admin_password_reset_error = ""
         script = f"""
         (async () => {{
             const apiBase = {json.dumps(API_BASE)};
@@ -1214,6 +1403,87 @@ class PortalState(rx.State):
             self.admin_user_page_key,
             self.admin_user_page,
         )
+
+    @rx.event
+    def reset_selected_user_password(self):
+        if not self.admin_selected_user_id:
+            self.admin_password_reset_error = "Choose an account before setting a temporary password."
+            return
+        if self.admin_selected_user_id == self.admin_current_user_id:
+            self.admin_password_reset_error = "Use password change for your own account."
+            return
+        self.admin_user_profile_loading = True
+        self.admin_password_reset_error = ""
+        self.admin_user_profile_success = ""
+        script = f"""
+        (async () => {{
+            const passwordInput = document.getElementById('admin-reset-password');
+            const confirmationInput = document.getElementById('admin-reset-password-confirmation');
+            try {{
+                const reason = document.getElementById('admin-reset-password-reason')?.value.trim();
+                if (!passwordInput?.value || !confirmationInput?.value || !reason) {{
+                    return JSON.stringify({{ status: 'error', message: 'Enter the temporary password, confirmation, and reason.' }});
+                }}
+                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
+                if (!csrfResponse.ok) return JSON.stringify({{ status: 'error', message: 'Could not obtain a CSRF token.' }});
+                const csrf = await csrfResponse.json();
+                const response = await fetch(
+                    {json.dumps(API_BASE + "/api/v1/accounts/users/" + self.admin_selected_user_id + "/password-reset/")},
+                    {{
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: {{ 'Content-Type': 'application/json', 'X-CSRFToken': csrf.csrfToken }},
+                        body: JSON.stringify({{
+                            password: passwordInput.value,
+                            password_confirmation: confirmationInput.value,
+                            reason
+                        }})
+                    }}
+                );
+                let data = {{}};
+                try {{ data = await response.json(); }} catch (error) {{ data = {{}}; }}
+                if (!response.ok) {{
+                    const detail = data.detail;
+                    const messages = detail && typeof detail === 'object'
+                        ? Object.values(detail).flat(Infinity)
+                        : Object.values(data).flat(Infinity);
+                    return JSON.stringify({{
+                        status: 'error',
+                        message: (typeof detail === 'string' && detail) ||
+                            (messages.length ? String(messages[0]) :
+                            'Password reset failed (HTTP ' + response.status + ').')
+                    }});
+                }}
+                return JSON.stringify({{ status: 'ok', message: data.detail || 'Temporary password set.' }});
+            }} catch (error) {{
+                return JSON.stringify({{
+                    status: 'error',
+                    message: 'Could not reach the Django API. Check the backend and CORS configuration.'
+                }});
+            }} finally {{
+                if (passwordInput) passwordInput.value = '';
+                if (confirmationInput) confirmationInput.value = '';
+            }}
+        }})()
+        """
+        return rx.call_script(
+            script,
+            callback=PortalState.handle_selected_user_password_reset,
+        )
+
+    @rx.event
+    def handle_selected_user_password_reset(self, result: str):
+        self.admin_user_profile_loading = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.admin_password_reset_error = "The password reset response could not be read."
+            return
+        if data.get("status") != "ok":
+            self.admin_password_reset_error = data.get("message", "Password reset failed.")
+            return
+        self.admin_password_reset_error = ""
+        self.admin_user_profile_success = data.get("message", "Temporary password set.")
 
     @rx.event
     def handle_page_result(self, result: str):
