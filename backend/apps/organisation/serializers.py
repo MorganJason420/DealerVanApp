@@ -92,13 +92,20 @@ class EffectiveAssignmentSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {field: "Select an active user with the required role."}
                 )
-            elif field == "vehicle" and Vehicle.objects.filter(
-                pk=subject.pk,
-                status=Vehicle.Status.RETIRED,
-            ).exists():
-                raise serializers.ValidationError(
-                    {"vehicle": "Retired vehicles cannot receive assignments."}
+            elif field == "vehicle":
+                vehicle_is_changing = (
+                    instance is None
+                    or getattr(instance, f"{field}_id") != subject.pk
                 )
+                if vehicle_is_changing and subject.status in (
+                    Vehicle.Status.UNDER_MAINTENANCE,
+                    Vehicle.Status.ON_TRIP,
+                    Vehicle.Status.OUT_OF_SERVICE,
+                    Vehicle.Status.RETIRED,
+                ):
+                    raise serializers.ValidationError(
+                        {"vehicle": "Vehicles that are unavailable cannot receive new assignments."}
+                    )
 
         if effective_from:
             overlapping = Q(effective_to__isnull=True) | Q(

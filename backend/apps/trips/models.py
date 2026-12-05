@@ -15,6 +15,13 @@ class Trip(models.Model):
     reference = models.CharField(max_length=40, unique=True)
     driver = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="assigned_trips")
     vehicle = models.ForeignKey(Vehicle, on_delete=models.PROTECT, related_name="trips")
+    outlet = models.ForeignKey(
+        "organisation.Outlet",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="trips",
+    )
     origin = models.CharField(max_length=200)
     destination = models.CharField(max_length=200)
     purpose = models.TextField()
@@ -45,7 +52,7 @@ class Trip(models.Model):
 
 
 class TripStop(models.Model):
-    trip = models.ForeignKey(Trip, on_delete=models.CASCADE, related_name="stops")
+    trip = models.ForeignKey(Trip, on_delete=models.PROTECT, related_name="stops")
     sequence = models.PositiveIntegerField()
     location = models.CharField(max_length=200)
     notes = models.TextField(blank=True)
@@ -57,3 +64,13 @@ class TripStop(models.Model):
     class Meta:
         ordering = ["sequence"]
         constraints = [models.UniqueConstraint(fields=["trip", "sequence"], name="unique_trip_stop_sequence")]
+
+
+class TripStatusHistory(models.Model):
+    trip = models.ForeignKey(Trip, on_delete=models.PROTECT, related_name="status_history")
+    from_status = models.CharField(max_length=20, blank=True)
+    to_status = models.CharField(max_length=20)
+    action = models.CharField(max_length=40)
+    reason = models.TextField(blank=True)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    occurred_at = models.DateTimeField(auto_now_add=True)

@@ -1,7 +1,15 @@
 import reflex as rx
 
+from .document_pages import document_management_page
+from .expense_pages import expense_management_page
+from .fleet_pages import fleet_management_page
+from .line_pages import line_management_page
+from .notification_pages import notification_management_page
+from .operations_pages import operations_page
 from .organisation_pages import organisation_management_page
+from .password_pages import password_change_page
 from .portal_state import API_BASE, PAGE_SPECS, PortalState
+from .report_pages import reporting_page
 
 ADMIN_NAV = [
     ("Overview", [("Overview", "/admin", "admin-dashboard", "layout-dashboard")]),
@@ -34,11 +42,18 @@ ADMIN_NAV = [
         [
             ("User report", "/admin/reports/users", "admin-report-users", "users-round"),
             ("SIM report", "/admin/reports/lines", "admin-report-lines", "chart-no-axes-column"),
+            ("SIM registration report", "/admin/reports/registrations", "admin-report-registrations", "clipboard-check"),
             ("Trip report", "/admin/reports/trips", "admin-report-trips", "chart-no-axes-combined"),
             ("Expense report", "/admin/reports/expenses", "admin-report-expenses", "chart-pie"),
+            ("Fleet report", "/admin/reports/fleet", "admin-report-fleet", "truck"),
+            ("Maintenance report", "/admin/reports/maintenance", "admin-report-maintenance", "wrench"),
+            ("Compliance report", "/admin/reports/compliance", "admin-report-compliance", "shield-check"),
+            ("Incident report", "/admin/reports/incidents", "admin-report-incidents", "triangle-alert"),
+            ("Organisation activity", "/admin/reports/organisation", "admin-report-organisation", "map"),
             ("Audit log", "/admin/audit", "admin-audit", "history"),
         ],
     ),
+    ("Account", [("Change password", "/admin/password", "admin-password", "key-round")]),
 ]
 
 AMBASSADOR_NAV = [
@@ -53,6 +68,7 @@ AMBASSADOR_NAV = [
             ("Notifications", "/ambassador/notifications", "ambassador-notifications", "bell"),
         ],
     ),
+    ("Account", [("Change password", "/ambassador/password", "ambassador-password", "key-round")]),
 ]
 
 DRIVER_NAV = [
@@ -66,6 +82,7 @@ DRIVER_NAV = [
             ("Notifications", "/driver/notifications", "driver-notifications", "bell"),
         ],
     ),
+    ("Account", [("Change password", "/driver/password", "driver-password", "key-round")]),
 ]
 
 ROLE_NAV = {
@@ -468,6 +485,72 @@ def _admin_user_profile() -> rx.Component:
                                     class_name="table-scroll",
                                 ),
                             ),
+                            rx.cond(
+                                PortalState.admin_selected_user_id
+                                != PortalState.admin_current_user_id,
+                                rx.box(
+                                    rx.vstack(
+                                        rx.heading(
+                                            "Administrator-assisted password recovery",
+                                            size="3",
+                                        ),
+                                        rx.text(
+                                            "Verify the user’s identity first. Set a temporary password, "
+                                            "then share it only through a verified private channel. "
+                                            "Ask the user to change it after signing in.",
+                                            class_name="section-subtitle",
+                                        ),
+                                        rx.input(
+                                            id="admin-reset-password",
+                                            placeholder="Temporary password",
+                                            type="password",
+                                            auto_complete="new-password",
+                                            class_name="search-input",
+                                        ),
+                                        rx.input(
+                                            id="admin-reset-password-confirmation",
+                                            placeholder="Confirm temporary password",
+                                            type="password",
+                                            auto_complete="new-password",
+                                            class_name="search-input",
+                                        ),
+                                        rx.input(
+                                            id="admin-reset-password-reason",
+                                            placeholder="Reason for recovery",
+                                            class_name="search-input",
+                                        ),
+                                        rx.cond(
+                                            PortalState.admin_password_reset_error != "",
+                                            rx.box(
+                                                rx.icon("circle-alert", size=17),
+                                                rx.text(PortalState.admin_password_reset_error),
+                                                class_name="state-panel state-error",
+                                            ),
+                                        ),
+                                        rx.cond(
+                                            PortalState.admin_user_profile_success != "",
+                                            rx.box(
+                                                rx.icon("circle-check", size=17),
+                                                rx.text(PortalState.admin_user_profile_success),
+                                                class_name="state-panel",
+                                            ),
+                                        ),
+                                        rx.button(
+                                            rx.cond(
+                                                PortalState.admin_user_profile_loading,
+                                                "Setting temporary password…",
+                                                "Set temporary password",
+                                            ),
+                                            on_click=PortalState.reset_selected_user_password,
+                                            is_disabled=PortalState.admin_user_profile_loading,
+                                            class_name="primary-button",
+                                        ),
+                                        align="stretch",
+                                        spacing="3",
+                                    ),
+                                    class_name="content-panel",
+                                ),
+                            ),
                             align="stretch",
                             spacing="4",
                         ),
@@ -730,6 +813,33 @@ def _admin_user_management(page_key: str) -> rx.Component:
 
 def _page_body(page_key: str) -> rx.Component:
     spec = PAGE_SPECS[page_key]
+    if page_key.startswith("admin-report-"):
+        return rx.vstack(
+            rx.vstack(
+                rx.text(spec["description"], class_name="page-description"),
+                align="start",
+                spacing="1",
+                class_name="page-heading",
+            ),
+            reporting_page(),
+            align="stretch",
+            spacing="5",
+            class_name="page-content",
+        )
+    if page_key.endswith("-password"):
+        return rx.vstack(
+            rx.vstack(
+                rx.text(spec["description"], class_name="page-description"),
+                align="start",
+                spacing="1",
+                class_name="page-heading",
+            ),
+            password_change_page(),
+            align="stretch",
+            spacing="5",
+            class_name="page-content",
+        )
+
     dashboard = page_key in (
         "admin-dashboard",
         "ambassador-dashboard",
@@ -752,6 +862,37 @@ def _page_body(page_key: str) -> rx.Component:
         content = [_admin_user_management(page_key)]
     elif page_key in ("admin-counties", "admin-organisation"):
         content = [organisation_management_page(page_key)]
+    elif page_key in (
+        "admin-lines",
+        "admin-batches",
+        "ambassador-lines",
+        "ambassador-registration",
+    ):
+        content = [line_management_page(page_key)]
+    elif page_key in (
+        "admin-vehicles",
+        "admin-maintenance",
+        "admin-compliance",
+        "driver-vehicle",
+    ):
+        content = [fleet_management_page(page_key)]
+    elif page_key in (
+        "admin-trips",
+        "admin-incidents",
+        "driver-trips",
+        "driver-incidents",
+    ):
+        content = [operations_page(page_key)]
+    elif page_key == "admin-expenses":
+        content = [expense_management_page()]
+    elif page_key == "admin-documents":
+        content = [document_management_page()]
+    elif page_key in (
+        "admin-notifications",
+        "ambassador-notifications",
+        "driver-notifications",
+    ):
+        content = [notification_management_page(page_key)]
     elif dashboard:
         content = [
             rx.box(
@@ -918,44 +1059,125 @@ def login_page() -> rx.Component:
                 align="center",
                 class_name="brand-block",
             ),
-            rx.vstack(
-                rx.text("Sign in", class_name="login-title"),
-                rx.text("Access your organisation’s operations workspace.", class_name="login-subtitle"),
-                rx.input(
-                    id="login-phone",
-                    placeholder="Phone number (e.g. +2547XXXXXXXX)",
-                    type="tel",
-                    auto_complete="tel",
-                    class_name="login-input",
-                ),
-                rx.input(
-                    id="login-password",
-                    placeholder="Password",
-                    type="password",
-                    auto_complete="current-password",
-                    class_name="login-input",
-                ),
-                rx.cond(
-                    PortalState.error_message != "",
-                    rx.box(
-                        rx.icon("circle-alert", size=17),
-                        rx.text(PortalState.error_message),
-                        class_name="login-error",
+            rx.cond(
+                PortalState.registration_mode,
+                rx.vstack(
+                    rx.text("Create an account", class_name="login-title"),
+                    rx.text(
+                        "Register as a Brand Ambassador or Driver. An Administrator must approve access.",
+                        class_name="login-subtitle",
                     ),
+                    rx.input(
+                        id="register-name",
+                        placeholder="Full name",
+                        auto_complete="name",
+                        class_name="login-input",
+                    ),
+                    rx.input(
+                        id="register-phone",
+                        placeholder="Phone number (e.g. +2547XXXXXXXX)",
+                        type="tel",
+                        auto_complete="tel",
+                        class_name="login-input",
+                    ),
+                    rx.select(
+                        ["DRIVER", "BRAND_AMBASSADOR"],
+                        default_value="DRIVER",
+                        id="register-role",
+                        class_name="admin-filter-select",
+                    ),
+                    rx.input(
+                        id="register-password",
+                        placeholder="Password",
+                        type="password",
+                        auto_complete="new-password",
+                        class_name="login-input",
+                    ),
+                    rx.input(
+                        id="register-password-confirmation",
+                        placeholder="Confirm password",
+                        type="password",
+                        auto_complete="new-password",
+                        class_name="login-input",
+                    ),
+                    rx.cond(
+                        PortalState.error_message != "",
+                        rx.box(
+                            rx.icon("circle-alert", size=17),
+                            rx.text(PortalState.error_message),
+                            class_name="login-error",
+                        ),
+                    ),
+                    rx.button(
+                        rx.cond(PortalState.loading, "Submitting…", "Submit registration"),
+                        on_click=PortalState.register,
+                        is_disabled=PortalState.loading,
+                        class_name="primary-button login-submit",
+                    ),
+                    rx.button(
+                        "Back to sign in",
+                        on_click=PortalState.toggle_registration,
+                        is_disabled=PortalState.loading,
+                        class_name="secondary-button",
+                    ),
+                    align="stretch",
+                    spacing="4",
+                    class_name="login-form",
                 ),
-                rx.button(
-                    rx.cond(PortalState.loading, "Signing in…", "Sign in"),
-                    on_click=PortalState.login,
-                    is_disabled=PortalState.loading,
-                    class_name="primary-button login-submit",
+                rx.vstack(
+                    rx.text("Sign in", class_name="login-title"),
+                    rx.text("Access your organisation’s operations workspace.", class_name="login-subtitle"),
+                    rx.cond(
+                        PortalState.success_message != "",
+                        rx.box(
+                            rx.icon("circle-check", size=17),
+                            rx.text(PortalState.success_message),
+                            class_name="state-panel",
+                        ),
+                    ),
+                    rx.input(
+                        id="login-phone",
+                        placeholder="Phone number (e.g. +2547XXXXXXXX)",
+                        type="tel",
+                        auto_complete="tel",
+                        class_name="login-input",
+                    ),
+                    rx.input(
+                        id="login-password",
+                        placeholder="Password",
+                        type="password",
+                        auto_complete="current-password",
+                        class_name="login-input",
+                    ),
+                    rx.cond(
+                        PortalState.error_message != "",
+                        rx.box(
+                            rx.icon("circle-alert", size=17),
+                            rx.text(PortalState.error_message),
+                            class_name="login-error",
+                        ),
+                    ),
+                    rx.button(
+                        rx.cond(PortalState.loading, "Signing in…", "Sign in"),
+                        on_click=PortalState.login,
+                        is_disabled=PortalState.loading,
+                        class_name="primary-button login-submit",
+                    ),
+                    rx.button(
+                        "Create an account",
+                        on_click=PortalState.toggle_registration,
+                        is_disabled=PortalState.loading,
+                        class_name="secondary-button",
+                    ),
+                    rx.text(
+                        "Forgot your password? Contact an Administrator for identity verification and a temporary password. "
+                        "Your password is sent directly to Django and is not stored in Reflex state.",
+                        class_name="login-security-note",
+                    ),
+                    align="stretch",
+                    spacing="4",
+                    class_name="login-form",
                 ),
-                rx.text(
-                    "Your password is sent directly to Django and is not stored in Reflex state.",
-                    class_name="login-security-note",
-                ),
-                align="stretch",
-                spacing="4",
-                class_name="login-form",
             ),
             rx.text("DealerVanApp · Kenya", class_name="login-footer"),
             class_name="login-card",

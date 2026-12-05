@@ -178,3 +178,30 @@ class PasswordChangeSerializer(serializers.Serializer):
         if len(data["new_password"]) < minimum:
             raise serializers.ValidationError({"new_password": f"Password must be at least {minimum} characters."})
         return data
+
+
+class AdministratorPasswordResetSerializer(serializers.Serializer):
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
+    password_confirmation = serializers.CharField(write_only=True, trim_whitespace=False)
+    reason = serializers.CharField(max_length=500)
+
+    def validate(self, data):
+        user = self.context["user"]
+        if data["password"] != data["password_confirmation"]:
+            raise serializers.ValidationError(
+                {"password_confirmation": "Passwords do not match."}
+            )
+        minimum = 12 if user.role == User.Role.ADMINISTRATOR else 8
+        if len(data["password"]) < minimum:
+            raise serializers.ValidationError(
+                {"password": f"Password must be at least {minimum} characters."}
+            )
+        try:
+            validate_password(data["password"], user=user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"password": list(exc.messages)})
+        if not data["reason"].strip():
+            raise serializers.ValidationError(
+                {"reason": "A reason is required for password recovery."}
+            )
+        return data

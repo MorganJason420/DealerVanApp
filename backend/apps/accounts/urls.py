@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     AccountApprovalView,
+    AdministratorPasswordResetView,
     AdminUserDetailView,
     AdminUserHistoryView,
     AdminUserListCreateView,
@@ -23,5 +24,6 @@ urlpatterns = [
     path("logout/", LogoutView.as_view()),
     path("me/", MeView.as_view()),
     path("password/change/", PasswordChangeView.as_view()),
+    path("users/<int:pk>/password-reset/", AdministratorPasswordResetView.as_view()),
     path("approvals/<int:pk>/", AccountApprovalView.as_view()),
 ]

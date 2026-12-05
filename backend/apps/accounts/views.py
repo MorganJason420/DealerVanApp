@@ -1,7 +1,7 @@
 from apps.audit.models import AuditEvent
 from apps.organisation.models import BrandAmbassadorAssignment, DriverAssignment
 from common.permissions import IsActiveUser, IsAdministrator
-from django.contrib.auth import login, logout
+from django.contrib.auth import login, logout, update_session_auth_hash
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.db.models import Prefetch, Q
@@ -21,6 +21,7 @@ from .models import User, normalize_phone
 from .serializers import (
     AccountApprovalSerializer,
     AccountHistorySerializer,
+    AdministratorPasswordResetSerializer,
     AdminUserCreateSerializer,
     AdminUserFilterSerializer,
     AdminUserSerializer,
@@ -99,6 +100,10 @@ class RegisterView(generics.CreateAPIView):
 
     @transaction.atomic
     def perform_create(self, serializer):
+        if serializer.validated_data["role"] == User.Role.ADMINISTRATOR:
+            raise ValidationError(
+                {"role": "Administrator accounts can only be created by an Administrator."}
+            )
         user = serializer.save()
         _record_account_history(user, "ACCOUNT_REGISTERED", self.request.user)
 
@@ -232,9 +237,57 @@ class PasswordChangeView(APIView):
         s = PasswordChangeSerializer(data=r.data, context={"request": r})
         s.is_valid(raise_exception=True)
         u = r.user
-        u.set_password(s.validated_data["new_password"])
-        u.save(update_fields=["password", "updated_at"])
+        with transaction.atomic():
+            u.set_password(s.validated_data["new_password"])
+            u.save(update_fields=["password", "updated_at"])
+            AuditEvent.objects.create(
+                actor=u,
+                action="ACCOUNT_PASSWORD_CHANGED",
+                target_table=User._meta.label_lower,
+                target_id=str(u.pk),
+                before={"status": u.status, "role": u.role},
+                after={"status": u.status, "role": u.role},
+                classification=AuditEvent.Classification.ADMINISTRATION,
+                success=True,
+            )
+        update_session_auth_hash(r, u)
         return Response({"detail": "Password changed."})
+
+
+class AdministratorPasswordResetView(APIView):
+    permission_classes = [IsAdministrator]
+
+    def post(self, request, pk):
+        with transaction.atomic():
+            try:
+                user = User.objects.select_for_update().get(pk=pk)
+            except User.DoesNotExist as exc:
+                raise NotFound("User not found.") from exc
+            if user.pk == request.user.pk:
+                raise ValidationError(
+                    {"detail": "Use the authenticated password-change workflow for your own account."}
+                )
+            serializer = AdministratorPasswordResetSerializer(
+                data=request.data,
+                context={"user": user},
+            )
+            serializer.is_valid(raise_exception=True)
+            user.set_password(serializer.validated_data["password"])
+            user.save(update_fields=["password", "updated_at"])
+            AuditEvent.objects.create(
+                actor=request.user,
+                action="ACCOUNT_PASSWORD_RESET_BY_ADMIN",
+                target_table=User._meta.label_lower,
+                target_id=str(user.pk),
+                before={"status": user.status, "role": user.role},
+                after={"status": user.status, "role": user.role},
+                reason=serializer.validated_data["reason"].strip(),
+                classification=AuditEvent.Classification.ADMINISTRATION,
+                success=True,
+            )
+        return Response(
+            {"detail": "Temporary password set. Share it through a verified private channel."}
+        )
 
 
 class AccountApprovalView(APIView):

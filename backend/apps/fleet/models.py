@@ -8,7 +8,7 @@ class Vehicle(models.Model):
         AVAILABLE = "AVAILABLE", "Available"
         ASSIGNED = "ASSIGNED", "Assigned"
         ON_TRIP = "ON_TRIP", "On trip"
-        MAINTENANCE = "MAINTENANCE", "Under maintenance"
+        UNDER_MAINTENANCE = "UNDER_MAINTENANCE", "Under maintenance"
         OUT_OF_SERVICE = "OUT_OF_SERVICE", "Out of service"
         RETIRED = "RETIRED", "Retired"
 
@@ -18,6 +18,7 @@ class Vehicle(models.Model):
     year = models.PositiveIntegerField()
     vehicle_type = models.CharField(max_length=100)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.AVAILABLE)
+    current_odometer = models.PositiveIntegerField(null=True, blank=True)
     notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -131,7 +132,7 @@ class VehicleIncident(models.Model):
 
 
 class IncidentHistory(models.Model):
-    incident = models.ForeignKey(VehicleIncident, on_delete=models.CASCADE, related_name="history")
+    incident = models.ForeignKey(VehicleIncident, on_delete=models.PROTECT, related_name="history")
     status = models.CharField(max_length=20)
     action = models.TextField()
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
