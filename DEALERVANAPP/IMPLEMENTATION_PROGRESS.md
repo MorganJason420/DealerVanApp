@@ -4,6 +4,13 @@ Statuses distinguish implementation, automated/local tests, and live verificatio
 
 **Database status correction (5 December 2026):** The seven previously pending documents, fleet, and trips migrations are now recorded as applied on the configured `dealervanapp` database. Their expected columns, indexes, constraints, and trip-history table were observed, with FORCE RLS and the audit trigger still enabled. The actor and backup/restore verification preceding their application are unknown. Earlier entries below describing those migrations as pending describe the state before this observation, not the current database state.
 
+## UI refresh restoration
+
+- **Status:** Implemented locally; not deployed or live verified.
+- Restored the shared light palette, typography, dashboard styling, responsive layouts, input focus glow, mobile navigation close control, and Driver assigned-vehicle cards while preserving the current logo and hosting ports.
+- **Validation:** Reflex 0.11.0 dry compilation passed, targeted Ruff checks passed with the existing E501 exception, and Pylance syntax checks passed for the changed Python files. The earlier visual checks were performed on the previous project layout; the restored version has not been rechecked in a browser. The populated Driver card, forced-colors focus, and end-to-end live behavior remain unverified.
+- No production database changes or deployment were made as part of this restoration.
+
 ## Module 1 — Organisation management
 
 - **Overall status:** TESTED
