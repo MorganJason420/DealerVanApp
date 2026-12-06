@@ -98,6 +98,27 @@ ROLE_LABELS = {
 }
 
 
+DASHBOARD_SHORTCUTS = {
+    "ADMINISTRATOR": [
+        ("Manage users", "/admin/users", "users"),
+        ("SIM inventory", "/admin/lines", "card-sim"),
+        ("Fleet", "/admin/vehicles", "truck"),
+        ("Trips", "/admin/trips", "route"),
+    ],
+    "BRAND_AMBASSADOR": [
+        ("My SIM lines", "/ambassador/lines", "card-sim"),
+        ("Register a SIM", "/ambassador/register-sim", "scan-line"),
+        ("Field activities", "/ambassador/activities", "clipboard-list"),
+        ("Notifications", "/ambassador/notifications", "bell"),
+    ],
+    "DRIVER": [
+        ("Assigned trips", "/driver/trips", "route"),
+        ("Assigned vehicle", "/driver/vehicle", "truck"),
+        ("My incidents", "/driver/incidents", "triangle-alert"),
+        ("Notifications", "/driver/notifications", "bell"),
+    ],
+}
+
 def _navigation(role: str, active_key: str) -> rx.Component:
     groups = []
     for group_name, links in ROLE_NAV[role]:
@@ -203,6 +224,31 @@ def _stat_card(stat: rx.Var) -> rx.Component:
         rx.text(stat[1], class_name="stat-value"),
         rx.text(stat[2], class_name="stat-note"),
         class_name="stat-card",
+    )
+
+
+def _dashboard_shortcuts(role: str) -> rx.Component:
+    return rx.box(
+        rx.vstack(
+            rx.text("Quick access", class_name="section-title"),
+            rx.text("Go directly to your frequently used workflows.", class_name="section-subtitle"),
+            rx.box(
+                *[
+                    rx.link(
+                        rx.icon(icon, size=17),
+                        rx.text(label),
+                        rx.icon("arrow-up-right", size=15, class_name="shortcut-arrow"),
+                        href=route,
+                        class_name="dashboard-shortcut",
+                    )
+                    for label, route, icon in DASHBOARD_SHORTCUTS[role]
+                ],
+                class_name="dashboard-shortcuts",
+            ),
+            align="stretch",
+            spacing="2",
+        ),
+        class_name="content-panel dashboard-quick-access",
     )
 
 
@@ -913,10 +959,24 @@ def _page_body(page_key: str) -> rx.Component:
                 ),
                 class_name="profile-strip",
             ),
-            rx.grid(
-                rx.foreach(PortalState.stats, _stat_card),
-                class_name="stats-grid",
+            rx.vstack(
+                rx.text("At a glance", class_name="dashboard-section-title"),
+                rx.cond(
+                    PortalState.loading,
+                    rx.box(
+                        rx.spinner(size="2"),
+                        rx.text("Loading your overview?", class_name="state-text"),
+                        class_name="state-panel dashboard-loading",
+                    ),
+                    rx.grid(
+                        rx.foreach(PortalState.stats, _stat_card),
+                        class_name="stats-grid",
+                    ),
+                ),
+                spacing="3",
+                align="stretch",
             ),
+            _dashboard_shortcuts(spec["role"]),
             rx.box(
                 rx.hstack(
                     rx.vstack(
