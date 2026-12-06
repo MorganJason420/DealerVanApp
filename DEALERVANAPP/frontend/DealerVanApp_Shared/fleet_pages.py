@@ -92,7 +92,7 @@ def _table(
     )
 
 
-def _vehicle_row(row: rx.Var, driver_page: bool = False) -> rx.Component:
+def _vehicle_row(row: rx.Var) -> rx.Component:
     columns = (
         "minmax(150px, 1fr) minmax(120px, .8fr) minmax(120px, .8fr) "
         "minmax(110px, .6fr) minmax(130px, .8fr) minmax(160px, .9fr)"
@@ -105,12 +105,6 @@ def _vehicle_row(row: rx.Var, driver_page: bool = False) -> rx.Component:
         rx.text(row[5], class_name="table-cell"),
         rx.text(row[6], class_name="table-cell"),
     ]
-    if driver_page:
-        return rx.grid(
-            *vehicle_cells,
-            grid_template_columns=columns,
-            class_name="table-row",
-        )
     action_columns = columns + " minmax(230px, 1.4fr)"
     return rx.grid(
         *vehicle_cells,
@@ -424,7 +418,7 @@ def _vehicles_page() -> rx.Component:
                 FleetState.records,
                 columns,
                 "No vehicles match this search and status filter.",
-                lambda row: _vehicle_row(row, driver_page=False),
+                _vehicle_row,
             ),
             _pagination("admin-vehicles"),
             class_name="content-panel",
@@ -562,22 +556,66 @@ def _compliance_page() -> rx.Component:
     )
 
 
+def _driver_vehicle_card(row: rx.Var) -> rx.Component:
+    return rx.box(
+        rx.box(
+            rx.box(rx.icon("truck", size=24), class_name="vehicle-card-icon"),
+            rx.vstack(
+                rx.text("Registration", class_name="vehicle-card-detail-label"),
+                rx.text(rx.cond(row[1] == "", "—", row[1]), class_name="vehicle-card-registration"),
+                align="start",
+                spacing="0",
+            ),
+            class_name="vehicle-card-header",
+        ),
+        rx.box(
+            *[
+                rx.vstack(
+                    rx.text(label, class_name="vehicle-card-detail-label"),
+                    rx.text(rx.cond(row[index] == "", "—", row[index]), class_name="vehicle-card-detail-value"),
+                    align="start",
+                    spacing="1",
+                )
+                for label, index in (
+                    ("Make", 2),
+                    ("Model", 3),
+                    ("Year", 4),
+                    ("Type", 5),
+                    ("Status", 6),
+                )
+            ],
+            class_name="vehicle-card-details",
+        ),
+        class_name="vehicle-card",
+    )
+
+
 def _driver_vehicle_page() -> rx.Component:
-    columns = "minmax(150px, 1fr) minmax(120px, .8fr) minmax(120px, .8fr) minmax(110px, .6fr) minmax(130px, .8fr) minmax(160px, .9fr)"
     return rx.vstack(
         _feedback(),
         rx.box(
-            rx.text("Assigned vehicle", class_name="section-title"),
-            rx.text("Only vehicles with an active assignment to your driver account are shown.", class_name="section-subtitle"),
-            _table(
-                ["Registration", "Make", "Model", "Year", "Type", "Status"],
-                FleetState.records,
-                columns,
-                "No vehicle is currently assigned to your account.",
-                lambda row: _vehicle_row(row, driver_page=True),
+            rx.vstack(
+                rx.text("Assigned vehicle", class_name="section-title"),
+                rx.text("Only vehicles with an active assignment to your driver account are shown.", class_name="section-subtitle"),
+                align="start",
+                spacing="1",
+                class_name="section-heading",
             ),
-            align="stretch",
-            spacing="3",
+            rx.cond(
+                (~FleetState.loading) & (FleetState.error == ""),
+                rx.cond(
+                    FleetState.records.length() == 0,
+                    rx.box(
+                        rx.icon("truck", size=20),
+                        rx.text("No vehicle is currently assigned to your account.", class_name="state-text"),
+                        class_name="state-panel",
+                    ),
+                    rx.box(
+                        rx.foreach(FleetState.records, _driver_vehicle_card),
+                        class_name="vehicle-card-grid",
+                    ),
+                ),
+            ),
             class_name="content-panel",
         ),
         align="stretch",

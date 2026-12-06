@@ -159,6 +159,13 @@ def _sidebar(role: str, active_key: str) -> rx.Component:
                     spacing="0",
                     align="start",
                 ),
+                rx.spacer(),
+                rx.button(
+                    rx.icon("x", size=19),
+                    on_click=PortalState.toggle_sidebar,
+                    class_name="sidebar-close-button",
+                    aria_label="Close navigation",
+                ),
                 spacing="3",
                 align="center",
                 class_name="brand-block",
