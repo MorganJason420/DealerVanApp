@@ -8,7 +8,10 @@ For more information on Django settings, see:
 https://docs.djangoproject.com/en/5.2/topics/settings/
 """
 
-import os
+import atexit
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 import environ
@@ -99,13 +102,23 @@ ASGI_APPLICATION = "config.asgi.application"
 
 # Database
 
+# Test runs must never reach the configured (possibly remote/shared) database.
+# Detect them when settings load: `manage.py test`, or pytest already imported.
+# Set TEST_USE_CONFIGURED_DATABASE=True only to run the PostgreSQL-only
+# (RLS/audit trigger) tests against a dedicated, disposable database.
+TESTING = env.bool(
+    "TESTING",
+    default=(len(sys.argv) > 1 and sys.argv[1] == "test") or "pytest" in sys.modules,
+)
+TEST_USE_CONFIGURED_DATABASE = TESTING and env.bool("TEST_USE_CONFIGURED_DATABASE", default=False)
+
 DATABASES = {
     "default": (
         {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": ":memory:",
         }
-        if env.bool("TESTING", default="PYTEST_CURRENT_TEST" in os.environ)
+        if TESTING and not TEST_USE_CONFIGURED_DATABASE
         else {
             "ENGINE": "django.db.backends.postgresql",
             "NAME": env("POSTGRES_DB", default="dealervan"),
@@ -163,6 +176,16 @@ PRIVATE_MEDIA_ROOT = Path(
 )
 
 STORAGE_BACKEND = env("STORAGE_BACKEND", default="local")
+
+if TESTING:
+    # Keep test uploads out of the real media folders and remove them afterwards.
+    _TEST_MEDIA_DIR = Path(tempfile.mkdtemp(prefix="dealervan-test-media-"))
+    atexit.register(shutil.rmtree, _TEST_MEDIA_DIR, ignore_errors=True)
+    MEDIA_ROOT = _TEST_MEDIA_DIR / "media"
+    PRIVATE_MEDIA_ROOT = _TEST_MEDIA_DIR / "private_media"
+    STORAGE_BACKEND = "local"
+    # Fast hashing keeps the suite quick; never used outside test runs.
+    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 
 # Default primary key field type

@@ -1,4 +1,5 @@
 import csv
+from decimal import Decimal
 from datetime import datetime
 from io import BytesIO, StringIO
 from xml.sax.saxutils import escape
@@ -645,6 +646,11 @@ def _build_rows(report, params):
     raise serializers.ValidationError({"report": "Unknown report."})
 
 
+def _money(value):
+    """Format a summed amount with two decimals on every database backend."""
+    return f"{Decimal(value or 0):.2f}"
+
+
 def _summary_rows(report):
     if report == "users":
         return list(User.objects.values("role").annotate(count=Count("id")).order_by("role"))
@@ -654,12 +660,12 @@ def _summary_rows(report):
         return list(Trip.objects.values("status").annotate(count=Count("id")).order_by("status"))
     if report == "expenses":
         rows = Expense.objects.filter(is_void=False).values("category").annotate(total=Sum("amount"))
-        return [{"category": row["category"], "total": str(row["total"])} for row in rows.order_by("category")]
+        return [{"category": row["category"], "total": _money(row["total"])} for row in rows.order_by("category")]
     if report == "fleet":
         return list(Vehicle.objects.values("status").annotate(count=Count("id")).order_by("status"))
     if report == "maintenance":
         return [
-            {"record_type": row["record_type"], "count": row["count"], "cost": str(row["cost"])}
+            {"record_type": row["record_type"], "count": row["count"], "cost": _money(row["cost"])}
             for row in MaintenanceRecord.objects.values("record_type")
             .annotate(count=Count("id"), cost=Sum("cost"))
             .order_by("record_type")
