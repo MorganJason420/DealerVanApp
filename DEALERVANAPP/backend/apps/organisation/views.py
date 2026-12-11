@@ -1,3 +1,8 @@
+from common.permissions import IsAdministrator
+from django.db import transaction
+from rest_framework import generics, viewsets
+from rest_framework.response import Response
+
 from apps.accounts.models import User
 from apps.audit.models import AuditEvent
 from apps.fleet.models import (
@@ -5,10 +10,6 @@ from apps.fleet.models import (
     VehicleDriverAssignment,
     VehicleOutletAssignment,
 )
-from common.permissions import IsAdministrator
-from django.db import transaction
-from rest_framework import generics, viewsets
-from rest_framework.response import Response
 
 from .models import (
     BrandAmbassadorAssignment,

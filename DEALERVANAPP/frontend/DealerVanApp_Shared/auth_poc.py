@@ -15,10 +15,9 @@ DESIGN:
 - Test scenarios verify isolation between multiple browser sessions
 """
 
-import reflex as rx
-from reflex.errors import UploadError
+
 import httpx
-from typing import Optional
+import reflex as rx
 
 # Configuration
 DJANGO_API_BASE = "http://127.0.0.1:8000"
@@ -40,10 +39,10 @@ class AuthState(rx.State):
     
     # Auth status
     is_authenticated: bool = False
-    user_id: Optional[int] = None
-    user_role: Optional[str] = None
-    user_phone: Optional[str] = None
-    user_full_name: Optional[str] = None
+    user_id: int | None = None
+    user_role: str | None = None
+    user_phone: str | None = None
+    user_full_name: str | None = None
     
     # UI state
     loading: bool = False
@@ -139,11 +138,11 @@ class AuthState(rx.State):
                 self.last_response_message = f"Error: {response.status_code}"
                 
         except httpx.RequestError as e:
-            self.error_message = f"Network error: {str(e)}"
+            self.error_message = f"Network error: {e!s}"
             self.last_response_message = f"Network error: {type(e).__name__}"
             
         except Exception as e:
-            self.error_message = f"Unexpected error: {str(e)}"
+            self.error_message = f"Unexpected error: {e!s}"
             self.last_response_message = f"Error: {type(e).__name__}"
             
         finally:
@@ -182,12 +181,12 @@ class AuthState(rx.State):
                 self.last_response_message = f"Error: {response.status_code}"
                 
         except httpx.RequestError as e:
-            self.error_message = f"Network error: {str(e)}"
-            self.last_response_message = f"Network error"
+            self.error_message = f"Network error: {e!s}"
+            self.last_response_message = "Network error"
             
         except Exception as e:
-            self.error_message = f"Unexpected error: {str(e)}"
-            self.last_response_message = f"Error"
+            self.error_message = f"Unexpected error: {e!s}"
+            self.last_response_message = "Error"
     
     async def handle_logout(self):
         """
@@ -225,12 +224,12 @@ class AuthState(rx.State):
                 self.last_response_message = f"Error: {response.status_code}"
                 
         except httpx.RequestError as e:
-            self.error_message = f"Network error: {str(e)}"
-            self.last_response_message = f"Network error"
+            self.error_message = f"Network error: {e!s}"
+            self.last_response_message = "Network error"
             
         except Exception as e:
-            self.error_message = f"Unexpected error: {str(e)}"
-            self.last_response_message = f"Error"
+            self.error_message = f"Unexpected error: {e!s}"
+            self.last_response_message = "Error"
             
         finally:
             self.loading = False

@@ -24,6 +24,13 @@ env = environ.Env(
 )
 environ.Env.read_env(BASE_DIR / ".env")
 
+# Detect test runs (pytest or `manage.py test`) at import time so tests use an
+# in-memory SQLite database instead of the PostgreSQL server.
+TESTING = env.bool(
+    "TESTING",
+    default="pytest" in sys.modules or (len(sys.argv) > 1 and sys.argv[1] == "test"),
+)
+
 
 # Security settings
 
@@ -33,6 +40,11 @@ SECRET_KEY = env(
 )
 
 DEBUG = env("DEBUG")
+
+if SECRET_KEY == "unsafe-development-only-change-me" and not (DEBUG or TESTING):
+    from django.core.exceptions import ImproperlyConfigured
+
+    raise ImproperlyConfigured("Set DJANGO_SECRET_KEY before running with DEBUG=False.")
 
 ALLOWED_HOSTS = env.list(
     "ALLOWED_HOSTS",
@@ -103,13 +115,8 @@ ASGI_APPLICATION = "config.asgi.application"
 # Database
 
 # Test runs must never reach the configured (possibly remote/shared) database.
-# Detect them when settings load: `manage.py test`, or pytest already imported.
 # Set TEST_USE_CONFIGURED_DATABASE=True only to run the PostgreSQL-only
 # (RLS/audit trigger) tests against a dedicated, disposable database.
-TESTING = env.bool(
-    "TESTING",
-    default=(len(sys.argv) > 1 and sys.argv[1] == "test") or "pytest" in sys.modules,
-)
 TEST_USE_CONFIGURED_DATABASE = TESTING and env.bool("TEST_USE_CONFIGURED_DATABASE", default=False)
 
 DATABASES = {

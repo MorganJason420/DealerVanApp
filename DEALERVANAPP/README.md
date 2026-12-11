@@ -15,3 +15,16 @@ export DEALERVAN_API_URL="https://api.example.com"
 ```powershell
 $env:DEALERVAN_API_URL = "https://api.example.com"
 ```
+
+## Running the backend tests
+
+Tests run against an in-memory SQLite database automatically (no PostgreSQL needed).
+From `backend/`, either runner works:
+
+```bash
+python -m pytest
+python manage.py test
+```
+
+PostgreSQL-only checks (row-level security in `apps/audit`) are skipped on SQLite.
+Set `TESTING=0` to force the configured PostgreSQL database.

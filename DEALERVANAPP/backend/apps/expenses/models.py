@@ -1,7 +1,8 @@
-from apps.fleet.models import Vehicle
-from apps.organisation.models import Outlet
 from django.conf import settings
 from django.db import models
+
+from apps.fleet.models import Vehicle
+from apps.organisation.models import Outlet
 
 
 # Create your models here.

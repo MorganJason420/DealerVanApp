@@ -1,7 +1,8 @@
 """Django management command for CSRF verification"""
 from django.core.management.base import BaseCommand
-from django.test import Client
 from django.middleware.csrf import CSRF_COOKIE_NAME
+from django.test import Client
+
 
 class Command(BaseCommand):
     help = 'CSRF Runtime Verification Test'
@@ -27,7 +28,7 @@ class Command(BaseCommand):
                     data = response.json()
                     has_token = 'csrfToken' in data and bool(data['csrfToken'])
                     self.stdout.write(f"Response csrfToken: {'YES' if has_token else 'NO'}")
-                except:
+                except ValueError:
                     self.stdout.write("Response csrfToken: NO (parse error)")
             
             has_cookie = CSRF_COOKIE_NAME in response.cookies
@@ -61,7 +62,7 @@ class Command(BaseCommand):
             cr = client.get('/api/v1/accounts/csrf-token/')
             token = cr.json()['csrfToken']
             cookie = cr.cookies.get('csrftoken').value
-            self.stdout.write(f"Token acquired: YES")
+            self.stdout.write("Token acquired: YES")
             
             client_csrf = Client(enforce_csrf_checks=True)
             client_csrf.cookies['csrftoken'] = cookie

@@ -1,13 +1,14 @@
 from datetime import timedelta
 from unittest import skipUnless
 
-from apps.accounts.models import User
-from apps.fleet.models import Vehicle, VehicleDriverAssignment, VehicleOutletAssignment
-from apps.organisation.models import County, DriverAssignment, Outlet
 from django.db import connection
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
+
+from apps.accounts.models import User
+from apps.fleet.models import Vehicle, VehicleDriverAssignment, VehicleOutletAssignment
+from apps.organisation.models import County, DriverAssignment, Outlet
 
 from .models import Trip, TripStop
 from .views import TripViewSet

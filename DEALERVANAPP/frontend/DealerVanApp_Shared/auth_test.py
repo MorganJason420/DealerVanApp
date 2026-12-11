@@ -17,7 +17,6 @@ SECURITY:
 """
 
 import json
-from typing import Optional
 
 import reflex as rx
 
@@ -43,7 +42,7 @@ class AuthTestState(rx.State):
 
     # Safe authenticated-user display data
     is_authenticated: bool = False
-    user_id: Optional[int] = None
+    user_id: int | None = None
     user_full_name: str = ""
     user_phone: str = ""
     user_role: str = ""

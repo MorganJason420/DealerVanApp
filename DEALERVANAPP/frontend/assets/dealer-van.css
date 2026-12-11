@@ -27,6 +27,9 @@
   --ink-soft: #344054;
   --muted-soft: #8792a0;
   --line-strong: #d6dde5;
+  --field-border: #a9b9c9;
+  --field-border-hover: #8a9db1;
+  --placeholder: #62758a;
   --surface-sunken: #f8fafc;
   --blue-tint: #e8f0f9;
   --blue-ring: rgba(37, 99, 166, .18);
@@ -418,7 +421,7 @@ a { color: inherit; }
   background: var(--surface);
   color: var(--ink);
   font-size: var(--text-base);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
+  box-shadow: inset 0 0 0 1px var(--field-border);
   transition: box-shadow .15s var(--ease);
 }
 .radix-themes .search-input { width: min(380px, 100%); }
@@ -427,7 +430,7 @@ a { color: inherit; }
 .radix-themes .form-field .search-input { width: 100%; }
 .radix-themes .login-input { min-height: 44px; font-size: var(--text-md); }
 .radix-themes .search-input:hover,
-.radix-themes .login-input:hover { box-shadow: inset 0 0 0 1px #b8c5d3; }
+.radix-themes .login-input:hover { box-shadow: inset 0 0 0 1px var(--field-border-hover); }
 .radix-themes .search-input:focus-within,
 .radix-themes .login-input:focus-within,
 .radix-themes .search-input:focus,
@@ -440,7 +443,7 @@ a { color: inherit; }
 .radix-themes .search-input input::placeholder,
 .radix-themes .login-input input::placeholder,
 .radix-themes .search-input::placeholder,
-.radix-themes .login-input::placeholder { color: #98a2b3; }
+.radix-themes .login-input::placeholder { color: var(--placeholder); opacity: 1; }
 
 .radix-themes .rt-TextFieldRoot,
 .radix-themes .rt-SelectTrigger,
@@ -448,6 +451,50 @@ a { color: inherit; }
 .radix-themes .rt-SelectTrigger { min-height: 40px; border-radius: var(--radius-sm); font-size: var(--text-base); }
 .radix-themes .rt-TextAreaRoot { border-radius: var(--radius-sm); font-size: var(--text-base); }
 .radix-themes .rt-SelectContent { border-radius: var(--radius); box-shadow: var(--shadow-lg); }
+
+/* Form fields: keep text, placeholders and boxes readable in every browser,
+   colour mode and autofill state. */
+html { color-scheme: light; }
+.radix-themes .rt-TextFieldInput,
+.radix-themes .rt-TextAreaInput,
+.radix-themes .rt-SelectTrigger,
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+textarea,
+select {
+  color: var(--ink);
+  -webkit-text-fill-color: var(--ink);
+  caret-color: var(--ink);
+}
+.radix-themes .rt-TextFieldRoot,
+.radix-themes .rt-TextAreaRoot,
+.radix-themes .rt-SelectTrigger,
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not(.rt-TextFieldInput),
+textarea:not(.rt-TextAreaInput),
+select { background-color: var(--surface); }
+.radix-themes .rt-SelectTrigger:not(.search-input):not(.login-input),
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not(.rt-TextFieldInput),
+textarea:not(.rt-TextAreaInput),
+select { border: 1px solid var(--field-border); border-radius: var(--radius-sm); }
+.radix-themes .rt-TextFieldInput::placeholder,
+.radix-themes .rt-TextAreaInput::placeholder,
+input::placeholder,
+textarea::placeholder { color: var(--placeholder); -webkit-text-fill-color: var(--placeholder); opacity: 1; }
+.radix-themes .rt-SelectTrigger[data-placeholder] .rt-SelectTriggerInner { color: var(--placeholder); -webkit-text-fill-color: var(--placeholder); }
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill {
+  -webkit-text-fill-color: var(--ink);
+  box-shadow: 0 0 0 1000px var(--surface) inset;
+  transition: background-color 9999s ease-out 0s;
+}
+input:disabled, textarea:disabled, select:disabled, .radix-themes .rt-SelectTrigger:disabled {
+  color: #6b7c8f;
+  -webkit-text-fill-color: #6b7c8f;
+}
+input:not(.rt-TextFieldInput):disabled, textarea:not(.rt-TextAreaInput):disabled, select:disabled,
+.radix-themes .rt-TextFieldRoot:has(input:disabled), .radix-themes .rt-SelectTrigger:disabled { background-color: #f1f4f7; }
+.radix-themes .rt-SelectContent { background-color: var(--surface); color: var(--ink); }
 
 /* One consistent focus ring for every field, dropdown and text area. */
 .radix-themes .rt-TextFieldRoot:focus-within,

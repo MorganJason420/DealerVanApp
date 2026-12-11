@@ -1,11 +1,12 @@
+from django.test import TestCase
+from rest_framework.test import APIClient
+
 from apps.audit.models import AuditEvent
 from apps.organisation.models import (
     BrandAmbassadorAssignment,
     County,
     Outlet,
 )
-from django.test import TestCase
-from rest_framework.test import APIClient
 
 from .models import User
 

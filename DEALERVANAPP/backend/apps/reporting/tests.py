@@ -2,6 +2,11 @@ from datetime import timedelta
 from decimal import Decimal
 from io import BytesIO
 
+from django.test import TestCase
+from django.utils import timezone
+from openpyxl import load_workbook
+from rest_framework.test import APIClient
+
 from apps.accounts.models import User
 from apps.expenses.models import Expense
 from apps.fleet.models import (
@@ -19,10 +24,6 @@ from apps.organisation.models import (
     DriverAssignment,
     Outlet,
 )
-from django.test import TestCase
-from django.utils import timezone
-from openpyxl import load_workbook
-from rest_framework.test import APIClient
 
 
 class ReportingApiTests(TestCase):

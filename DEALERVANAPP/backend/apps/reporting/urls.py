@@ -1,8 +1,24 @@
 import csv
-from decimal import Decimal
 from datetime import datetime
+from decimal import Decimal
 from io import BytesIO, StringIO
 from xml.sax.saxutils import escape
+
+from common.permissions import IsAdministrator
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Sum
+from django.http import HttpResponse
+from django.urls import path
+from django.utils import timezone
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import landscape, letter
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import inch
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
+from rest_framework import serializers
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.accounts.models import User
 from apps.expenses.models import Expense
@@ -21,21 +37,6 @@ from apps.organisation.models import (
 )
 from apps.reporting.models import FieldActivity
 from apps.trips.models import Trip
-from common.permissions import IsAdministrator
-from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Sum
-from django.http import HttpResponse
-from django.urls import path
-from django.utils import timezone
-from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import landscape, letter
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.lib.units import inch
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
-from rest_framework import serializers
-from rest_framework.response import Response
-from rest_framework.views import APIView
 
 REPORT_FIELDS = {
     "users": ["id", "full_name", "phone", "role", "status", "created_at"],
@@ -172,6 +173,11 @@ class ReportRequestSerializer(serializers.Serializer):
                 {field: "This filter is not supported for the selected report view." for field in sorted(unsupported)}
             )
         return attrs
+
+
+def _money(value):
+    """Format an aggregated amount with two decimals on every database backend."""
+    return f"{Decimal(value or 0):.2f}"
 
 
 def _apply_date_range(queryset, field, params, datetime_field=False):
@@ -644,11 +650,6 @@ def _build_rows(report, params):
         return sorted(rows, key=lambda row: (str(row["occurred_at"]), row["activity_type"]))
 
     raise serializers.ValidationError({"report": "Unknown report."})
-
-
-def _money(value):
-    """Format a summed amount with two decimals on every database backend."""
-    return f"{Decimal(value or 0):.2f}"
 
 
 def _summary_rows(report):
