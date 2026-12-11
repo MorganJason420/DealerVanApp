@@ -2,7 +2,7 @@ import json
 
 import reflex as rx
 
-from .portal_state import API_BASE, CSRF_URL
+from .portal_state import API_BASE, CSRF_URL, _readable_cell
 
 COUNTIES_URL = f"{API_BASE}/api/v1/organisation/counties/"
 OUTLETS_URL = f"{API_BASE}/api/v1/organisation/outlets/"
@@ -254,7 +254,11 @@ class OrganisationState(rx.State):
 
         self.counties = data.get("counties", [])
         self.outlets = data.get("outlets", [])
-        self.assignments = data.get("assignments", [])
+        # Columns 10 and 11 are display copies of the dates; 7 and 8 stay ISO for editing.
+        self.assignments = [
+            [*row, _readable_cell(row[7]), _readable_cell(row[8])]
+            for row in data.get("assignments", [])
+        ]
         self.county_options = data.get("county_options", [])
         self.outlet_options = data.get("outlet_options", [])
         self.ambassador_options = data.get("ambassador_options", [])

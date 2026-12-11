@@ -231,6 +231,9 @@ SESSION_COOKIE_AGE = env.int(
 
 SESSION_SAVE_EVERY_REQUEST = True
 
+# Password reset links that Administrators share expire after this many seconds.
+PASSWORD_RESET_TIMEOUT = env.int("PASSWORD_RESET_TIMEOUT", default=86400)
+
 
 # HTTPS and security settings
 

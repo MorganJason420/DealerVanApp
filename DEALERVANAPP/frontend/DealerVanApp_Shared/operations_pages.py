@@ -56,7 +56,7 @@ def _table(
                 class_name="state-panel state-error",
             ),
             rx.cond(
-                rows == [],
+                (rows.length() == 0),
                 rx.box(
                     rx.icon("inbox", size=20),
                     rx.text(empty_message, class_name="state-text"),
@@ -248,9 +248,9 @@ def _trip_form() -> rx.Component:
                 "Create trip",
                 on_click=OperationsState.create_trip,
                 is_disabled=OperationsState.loading
-                | (OperationsState.driver_options == [])
-                | (OperationsState.vehicle_options == [])
-                | (OperationsState.outlet_options == []),
+                | (OperationsState.driver_options.length() == 0)
+                | (OperationsState.vehicle_options.length() == 0)
+                | (OperationsState.outlet_options.length() == 0),
                 class_name="primary-button",
             ),
             align="stretch",
@@ -385,7 +385,7 @@ def _trip_history() -> rx.Component:
         "minmax(220px, 1.3fr) minmax(150px, .9fr) minmax(180px, 1.1fr)"
     )
     return rx.cond(
-        (OperationsState.selected_trip_id != "") & (OperationsState.trip_history_rows != []),
+        (OperationsState.selected_trip_id != "") & (OperationsState.trip_history_rows.length() > 0),
         rx.box(
             rx.vstack(
                 rx.heading(
@@ -573,7 +573,7 @@ def _incident_form() -> rx.Component:
             rx.button(
                 "Submit incident report",
                 on_click=OperationsState.report_incident,
-                is_disabled=OperationsState.loading | (OperationsState.vehicle_options == []),
+                is_disabled=OperationsState.loading | (OperationsState.vehicle_options.length() == 0),
                 class_name="primary-button",
             ),
             align="stretch",

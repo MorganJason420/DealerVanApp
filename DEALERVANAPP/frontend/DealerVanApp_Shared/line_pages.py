@@ -180,7 +180,7 @@ def _line_table(page_key: str) -> rx.Component:
                     class_name="state-panel state-error",
                 ),
                 rx.cond(
-                    LineState.lines == [],
+                    (LineState.lines.length() == 0),
                     rx.box(
                         rx.icon("inbox", size=20),
                         rx.text(
@@ -344,7 +344,7 @@ def _batch_page() -> rx.Component:
                         class_name="state-panel state-error",
                     ),
                     rx.cond(
-                        LineState.batches == [],
+                        (LineState.batches.length() == 0),
                         rx.box(
                             rx.icon("inbox", size=20),
                             rx.text(                            "No SIM batches match this search.", class_name="state-text"),
@@ -401,7 +401,7 @@ def _batch_inventory_form() -> rx.Component:
             rx.button(
                 "Add lines",
                 on_click=LineState.create_lines,
-                is_disabled=LineState.loading | (LineState.batch_options == []),
+                is_disabled=LineState.loading | (LineState.batch_options.length() == 0),
                 class_name="primary-button",
             ),
             align="stretch",
@@ -484,7 +484,7 @@ def _bulk_allocation_form() -> rx.Component:
                     on_click=LineState.bulk_allocate_lines,
                     is_disabled=(
                         LineState.loading
-                        | (LineState.selected_line_ids == [])
+                        | (LineState.selected_line_ids.length() == 0)
                         | (LineState.bulk_ambassador == "")
                     ),
                     class_name="primary-button",
@@ -492,7 +492,7 @@ def _bulk_allocation_form() -> rx.Component:
                 rx.button(
                     "Clear selection",
                     on_click=LineState.clear_line_selection,
-                    is_disabled=LineState.selected_line_ids == [],
+                    is_disabled=(LineState.selected_line_ids.length() == 0),
                     class_name="secondary-button",
                 ),
                 align="center",
@@ -527,7 +527,7 @@ def _allocation_history() -> rx.Component:
                             class_name="state-panel state-error",
                         ),
                         rx.cond(
-                            LineState.history_rows == [],
+                            (LineState.history_rows.length() == 0),
                             rx.box(
                                 rx.text("No allocation history is available.", class_name="state-text"),
                                 class_name="state-panel",

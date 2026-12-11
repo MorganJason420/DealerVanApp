@@ -54,7 +54,7 @@ def _table(
                 class_name="state-panel state-error",
             ),
             rx.cond(
-                rows == [],
+                (rows.length() == 0),
                 rx.box(
                     rx.icon("inbox", size=20),
                     rx.text("No expenses match these filters.", class_name="state-text"),
