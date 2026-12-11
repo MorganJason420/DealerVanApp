@@ -76,7 +76,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid #5b9dd5; outline-offs
 .section-title { color: var(--navy); font-size: 16px; font-weight: 700; }
 .section-subtitle { color: var(--muted); font-size: 13px; line-height: 1.45; }
 .table-toolbar { flex-wrap: wrap; padding: 14px 18px; border-bottom: 1px solid var(--line); }
-.search-input { width: min(360px, 100%); min-width: 0; min-height: 40px; padding: 0 11px; border: 1px solid #c8d5e0; border-radius: 8px; background: #fff; color: var(--ink); font-size: 14px; }
+.search-input { width: min(360px, 100%); min-width: 0; min-height: 40px; padding: 0 11px; border: 1px solid #a9b9c9; border-radius: 8px; background: #fff; color: var(--ink); font-size: 14px; }
 .radix-themes .rt-TextFieldRoot:focus-within,
 .radix-themes .rt-TextAreaRoot:focus-within,
 .radix-themes .rt-SelectTrigger:focus,
@@ -92,6 +92,49 @@ button:focus-visible, a:focus-visible { outline: 3px solid #5b9dd5; outline-offs
 .radix-themes .rt-TextAreaInput:focus { outline: none; }
 .search-input input, .login-input input, .search-input textarea { color: var(--ink); }
 .search-input input::placeholder, .login-input input::placeholder, .search-input textarea::placeholder { color: #62758a; opacity: 1; }
+/* Form fields: keep text, placeholders and boxes readable in every browser,
+   colour mode and autofill state. */
+html { color-scheme: light; }
+.radix-themes .rt-TextFieldInput,
+.radix-themes .rt-TextAreaInput,
+.radix-themes .rt-SelectTrigger,
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+textarea,
+select {
+  color: var(--ink);
+  -webkit-text-fill-color: var(--ink);
+  caret-color: var(--ink);
+}
+.radix-themes .rt-TextFieldRoot,
+.radix-themes .rt-TextAreaRoot,
+.radix-themes .rt-SelectTrigger,
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not(.rt-TextFieldInput),
+textarea:not(.rt-TextAreaInput),
+select { background-color: #fff; }
+.radix-themes .rt-SelectTrigger:not(.search-input):not(.login-input),
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not(.rt-TextFieldInput),
+textarea:not(.rt-TextAreaInput),
+select { border: 1px solid #a9b9c9; border-radius: 8px; }
+.radix-themes .rt-TextFieldInput::placeholder,
+.radix-themes .rt-TextAreaInput::placeholder,
+input::placeholder,
+textarea::placeholder { color: #62758a; -webkit-text-fill-color: #62758a; opacity: 1; }
+.radix-themes .rt-SelectTrigger[data-placeholder] .rt-SelectTriggerInner { color: #62758a; -webkit-text-fill-color: #62758a; }
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill {
+  -webkit-text-fill-color: var(--ink);
+  box-shadow: 0 0 0 1000px #fff inset;
+  transition: background-color 9999s ease-out 0s;
+}
+input:disabled, textarea:disabled, select:disabled, .radix-themes .rt-SelectTrigger:disabled {
+  color: #6b7c8f;
+  -webkit-text-fill-color: #6b7c8f;
+}
+input:not(.rt-TextFieldInput):disabled, textarea:not(.rt-TextAreaInput):disabled, select:disabled,
+.radix-themes .rt-TextFieldRoot:has(input:disabled), .radix-themes .rt-SelectTrigger:disabled { background-color: #f1f4f7; }
+.radix-themes .rt-SelectContent { background-color: #fff; color: var(--ink); }
 .form-grid, .admin-user-create-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px; }
 .form-field { min-width: 0; }
 .form-field .search-input { width: 100%; }
@@ -152,7 +195,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid #5b9dd5; outline-offs
 .login-form { margin-top: 30px; }
 .login-title { color: var(--navy); font-size: 26px; font-weight: 700; letter-spacing: -.4px; }
 .login-subtitle { margin-top: -6px; color: var(--muted); font-size: 14px; line-height: 1.5; }
-.login-input { min-height: 46px; padding: 0 12px; border: 1px solid #c8d5e0; border-radius: 8px; background: #fff; color: var(--ink); }
+.login-input { min-height: 46px; padding: 0 12px; border: 1px solid #a9b9c9; border-radius: 8px; background: #fff; color: var(--ink); }
 .primary-button { display: inline-flex; min-height: 42px; align-items: center; justify-content: center; padding: 0 16px; border: 0; border-radius: 8px; background: var(--blue); color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
 .primary-button:hover { background: #1f5289; }
 .login-submit { width: 100%; margin-top: 2px; }
