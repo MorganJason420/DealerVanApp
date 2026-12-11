@@ -1,5 +1,8 @@
 import json
 import os
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 
 import reflex as rx
 
@@ -8,6 +11,17 @@ ME_URL = f"{API_BASE}/api/v1/accounts/me/"
 CSRF_URL = f"{API_BASE}/api/v1/accounts/csrf-token/"
 LOGIN_URL = f"{API_BASE}/api/v1/accounts/login/"
 LOGOUT_URL = f"{API_BASE}/api/v1/accounts/logout/"
+
+DASHBOARD_PAGES = ("admin-dashboard", "ambassador-dashboard", "driver-dashboard")
+NOTIFICATIONS_URL = f"{API_BASE}/api/v1/notifications/"
+DASHBOARD_URL = f"{API_BASE}/api/v1/reports/dashboard/"
+NAIROBI = ZoneInfo("Africa/Nairobi")
+
+ROLE_PREFIX = {
+    "ADMINISTRATOR": "/admin",
+    "BRAND_AMBASSADOR": "/ambassador",
+    "DRIVER": "/driver",
+}
 
 ROLE_HOME = {
     "ADMINISTRATOR": "/admin",
@@ -22,21 +36,13 @@ PAGE_SPECS = {
         "description": "Live operational indicators from the reporting and operations APIs.",
         "role": "ADMINISTRATOR",
         "resources": {
-            "users": {"path": "/api/v1/reports/?report=users", "fields": ["role", "count"]},
-            "lines": {"path": "/api/v1/reports/?report=lines", "fields": ["status", "count"]},
-            "trips": {"path": "/api/v1/reports/?report=trips", "fields": ["status", "count"]},
-            "expenses": {"path": "/api/v1/reports/?report=expenses", "fields": ["category", "total"]},
-            "vehicles": {
-                "path": "/api/v1/fleet/vehicles/",
-                "fields": ["registration_number", "status"],
-            },
             "incidents": {
                 "path": "/api/v1/fleet/incidents/",
                 "fields": ["id", "incident_type", "status", "location", "occurred_at"],
             },
         },
         "table_resource": "incidents",
-        "note": "The current APIs do not expose account-status breakdowns, assignment summaries, or recent administrative activity.",
+        "note": "",
     },
     "admin-users": {
         "route": "/admin/users",
@@ -226,6 +232,13 @@ PAGE_SPECS = {
         "table_resource": "notifications",
         "note": "",
     },
+    "admin-settings": {
+        "route": "/admin/settings",
+        "title": "Settings",
+        "description": "Your profile, security and notification preferences.",
+        "role": "ADMINISTRATOR",
+        "resources": {},
+    },
     "admin-password": {
         "route": "/admin/password",
         "title": "Change password",
@@ -327,14 +340,6 @@ PAGE_SPECS = {
                 "path": "/api/v1/lines/",
                 "fields": ["id", "serial_number", "status", "activated_at"],
             },
-            "activities": {
-                "path": "/api/v1/activity/field/",
-                "fields": ["id", "activity_type", "outcome", "customer_count", "occurred_at"],
-            },
-            "notifications": {
-                "path": "/api/v1/notifications/",
-                "fields": ["id", "title", "is_read", "created_at"],
-            },
         },
         "table_resource": "lines",
         "note": "",
@@ -395,6 +400,13 @@ PAGE_SPECS = {
         "table_resource": "notifications",
         "note": "",
     },
+    "ambassador-settings": {
+        "route": "/ambassador/settings",
+        "title": "Settings",
+        "description": "Your profile, security and notification preferences.",
+        "role": "BRAND_AMBASSADOR",
+        "resources": {},
+    },
     "ambassador-password": {
         "route": "/ambassador/password",
         "title": "Change password",
@@ -420,17 +432,9 @@ PAGE_SPECS = {
                 "path": "/api/v1/trips/",
                 "fields": ["id", "reference", "vehicle", "origin", "destination", "scheduled_date", "status"],
             },
-            "incidents": {
-                "path": "/api/v1/fleet/incidents/",
-                "fields": ["id", "incident_type", "status", "location", "occurred_at"],
-            },
-            "notifications": {
-                "path": "/api/v1/notifications/",
-                "fields": ["id", "title", "is_read", "created_at"],
-            },
         },
         "table_resource": "trips",
-        "note": "The trips API scopes trip lists to the assigned driver; no driver-specific vehicle/profile endpoint is available.",
+        "note": "",
     },
     "driver-trips": {
         "route": "/driver/trips",
@@ -488,6 +492,13 @@ PAGE_SPECS = {
         "table_resource": "notifications",
         "note": "",
     },
+    "driver-settings": {
+        "route": "/driver/settings",
+        "title": "Settings",
+        "description": "Your profile, security and notification preferences.",
+        "role": "DRIVER",
+        "resources": {},
+    },
     "driver-password": {
         "route": "/driver/password",
         "title": "Change password",
@@ -523,7 +534,14 @@ class PortalState(rx.State):
     total_records: int = 0
     current_page: int = 1
     has_next: bool = False
-    stats: list[list[str]] = rx.field(default_factory=list)
+    dashboard_metrics: dict[str, str] = rx.field(default_factory=dict)
+    dashboard_loading: bool = False
+    dashboard_error: str = ""
+    dashboard_updated_at: str = ""
+    greeting_period: str = "Welcome back"
+    notifications: list[dict[str, str]] = rx.field(default_factory=list)
+    notifications_unread: int = 0
+    notifications_error: str = ""
     admin_user_rows: list[list[str]] = rx.field(default_factory=list)
     admin_user_total: int = 0
     admin_user_page: int = 1
@@ -854,7 +872,10 @@ class PortalState(rx.State):
             return
         self._set_user(data)
         if self.user_role == PAGE_SPECS[self.requested_page_key]["role"]:
-            return PortalState.load_page(self.requested_page_key)
+            return [
+                PortalState.load_page(self.requested_page_key),
+                PortalState.load_notifications,
+            ]
 
     @rx.event
     def load_page(self, page_key: str, page_number: int = 1):
@@ -1595,8 +1616,9 @@ class PortalState(rx.State):
         self.table_grid_columns = (
             f"repeat({max(1, len(self.columns))}, minmax(140px, 1fr))"
         )
-        self.stats = self._build_dashboard_stats(spec, resources)
         self.sidebar_open = False
+        if self.page_key in DASHBOARD_PAGES:
+            return PortalState.load_dashboard_metrics
 
     @rx.event
     def set_search(self, value: str):
@@ -1634,7 +1656,12 @@ class PortalState(rx.State):
         self.total_records = 0
         self.current_page = 1
         self.has_next = False
-        self.stats = []
+        self.dashboard_metrics = {}
+        self.dashboard_error = ""
+        self.dashboard_updated_at = ""
+        self.notifications = []
+        self.notifications_unread = 0
+        self.notifications_error = ""
         self.search_text = ""
         self.admin_user_rows = []
         self.admin_user_total = 0
@@ -1655,60 +1682,378 @@ class PortalState(rx.State):
         self.admin_create_role = "DRIVER"
         self.admin_user_page_key = "admin-users"
 
-    def _build_dashboard_stats(self, spec: dict, resources: dict) -> list[list[str]]:
-        page_key = next(
-            (key for key, candidate in PAGE_SPECS.items() if candidate is spec),
-            "",
-        )
+    # ----- Greeting -------------------------------------------------------------
 
-        def find_count(resource_name: str, label: str, count_index: int = 1):
-            resource = resources.get(resource_name, {})
-            if resource.get("error"):
-                return "Unavailable"
-            for row in resource.get("rows", []):
-                if len(row) > count_index and row[0] == label:
-                    try:
-                        return int(row[count_index])
-                    except (TypeError, ValueError):
-                        return 0
-            return 0
+    @rx.var
+    def first_name(self) -> str:
+        parts = self.user_full_name.split()
+        return parts[0] if parts else "there"
 
-        def get_total(resource_name: str):
-            if resources.get(resource_name, {}).get("error"):
-                return "Unavailable"
-            return int(resources.get(resource_name, {}).get("count", 0))
+    @rx.var
+    def user_initials(self) -> str:
+        parts = [part for part in self.user_full_name.split() if part]
+        if not parts:
+            return "?"
+        return "".join(part[0] for part in parts[:2]).upper()
 
-        if page_key == "admin-dashboard":
-            expense_total = 0.0
-            expenses_unavailable = bool(resources.get("expenses", {}).get("error"))
-            for row in resources.get("expenses", {}).get("rows", []):
-                if len(row) > 1:
-                    try:
-                        expense_total += float(row[1])
-                    except (TypeError, ValueError):
-                        continue
+    @rx.var
+    def role_prefix(self) -> str:
+        return ROLE_PREFIX.get(self.user_role, "/")
+
+    # ----- Live dashboard metrics ----------------------------------------------
+
+    @rx.var
+    def dashboard_cards(self) -> list[dict[str, str]]:
+        """Cards for the signed-in role, built from exact server-side metrics."""
+        m = self.dashboard_metrics
+        if not m:
+            return []
+
+        def value(key: str) -> str:
+            return m.get(key, "0")
+
+        def money(key: str) -> str:
+            try:
+                return f"KES {Decimal(m.get(key, '0')):,.2f}"
+            except (InvalidOperation, ValueError):
+                return "KES 0.00"
+
+        def card(label, val, note, icon, href, tone):
+            return {"label": label, "value": val, "note": note, "icon": icon, "href": href, "tone": tone}
+
+        if self.user_role == "ADMINISTRATOR":
             return [
-                ["Brand Ambassadors", str(find_count("users", "BRAND_AMBASSADOR")), "All account statuses"],
-                ["SIM lines in stock", str(find_count("lines", "IN_STOCK")), "Live line-status report"],
-                ["Registered SIM lines", str(find_count("lines", "REGISTERED")), "Live line-status report"],
-                ["Vehicles", str(get_total("vehicles")), "Live fleet register"],
-                ["Trips in progress", str(find_count("trips", "IN_PROGRESS")), "Live trip-status report"],
-                [
-                    "Operational expenses",
-                    "Unavailable" if expenses_unavailable else f"KES {expense_total:,.2f}",
-                    "Non-void expense totals",
-                ],
+                card("Brand Ambassadors", value("ambassadors_active"), "Active accounts", "users", "/admin/users", "blue"),
+                card("Drivers", value("drivers_active"), "Active accounts", "id-card", "/admin/users", "teal"),
+                card(
+                    "Pending approvals",
+                    value("pending_approvals"),
+                    "Accounts awaiting review",
+                    "user-round-check",
+                    "/admin/approvals",
+                    "amber",
+                ),
+                card(
+                    "SIM lines in stock",
+                    value("lines_in_stock"),
+                    f"{value('lines_allocated')} allocated to ambassadors",
+                    "card-sim",
+                    "/admin/lines",
+                    "violet",
+                ),
+                card(
+                    "Registered SIM lines",
+                    value("lines_registered"),
+                    f"{value('lines_registered_month')} registered this month",
+                    "clipboard-check",
+                    "/admin/reports/registrations",
+                    "green",
+                ),
+                card(
+                    "Vehicles",
+                    value("vehicles_active"),
+                    f"{value('vehicles_available')} available · {value('vehicles_under_maintenance')} in maintenance",
+                    "truck",
+                    "/admin/vehicles",
+                    "blue",
+                ),
+                card(
+                    "Trips in progress",
+                    value("trips_in_progress"),
+                    f"{value('trips_upcoming')} scheduled or assigned",
+                    "route",
+                    "/admin/trips",
+                    "teal",
+                ),
+                card(
+                    "Open incidents",
+                    value("incidents_open"),
+                    "Reported, under review or action required",
+                    "triangle-alert",
+                    "/admin/incidents",
+                    "red",
+                ),
+                card(
+                    "Expenses this month",
+                    money("expenses_month"),
+                    f"All time: {money('expenses_total')}",
+                    "receipt",
+                    "/admin/expenses",
+                    "amber",
+                ),
             ]
-        if page_key == "ambassador-dashboard":
+        if self.user_role == "BRAND_AMBASSADOR":
             return [
-                ["Allocated lines", str(get_total("lines")), "Scoped to your account"],
-                ["Field activity records", str(get_total("activities")), "Scoped to your account"],
-                ["Notifications", str(get_total("notifications")), "Scoped to your account"],
+                card(
+                    "Lines to register",
+                    value("lines_allocated"),
+                    "Allocated to you, not yet registered",
+                    "card-sim",
+                    "/ambassador/lines",
+                    "blue",
+                ),
+                card(
+                    "Registered this month",
+                    value("registrations_month"),
+                    "SIM lines you registered this month",
+                    "scan-line",
+                    "/ambassador/register-sim",
+                    "green",
+                ),
+                card(
+                    "Registered lines",
+                    value("lines_registered"),
+                    "All time, on lines allocated to you",
+                    "clipboard-check",
+                    "/ambassador/lines",
+                    "blue",
+                ),
+                card(
+                    "Field activities today",
+                    value("activities_today"),
+                    f"{value('activities_month')} this month",
+                    "clipboard-list",
+                    "/ambassador/activities",
+                    "teal",
+                ),
+                card(
+                    "Customers reached",
+                    value("customers_month"),
+                    "This month",
+                    "users",
+                    "/ambassador/activities",
+                    "violet",
+                ),
+                card(
+                    "Unread notifications",
+                    value("notifications_unread"),
+                    "Messages waiting for you",
+                    "bell",
+                    "/ambassador/notifications",
+                    "amber",
+                ),
             ]
-        if page_key == "driver-dashboard":
+        if self.user_role == "DRIVER":
             return [
-                ["Assigned trips", str(get_total("trips")), "Scoped to your account"],
-                ["Reported incidents", str(get_total("incidents")), "Scoped to your account"],
-                ["Notifications", str(get_total("notifications")), "Scoped to your account"],
+                card(
+                    "Assigned vehicle",
+                    m.get("vehicle_registration") or "None",
+                    m.get("vehicle_status") or "No vehicle assigned today",
+                    "truck",
+                    "/driver/vehicle",
+                    "violet",
+                ),
+                card("Upcoming trips", value("trips_upcoming"), "Scheduled or assigned to you", "calendar-days", "/driver/trips", "blue"),
+                card("Trips in progress", value("trips_in_progress"), "Currently on the road", "route", "/driver/trips", "teal"),
+                card("Completed trips", value("trips_completed"), "All time", "circle-check", "/driver/trips", "green"),
+                card(
+                    "Open incidents",
+                    value("incidents_open"),
+                    f"{value('incidents_total')} reported in total",
+                    "triangle-alert",
+                    "/driver/incidents",
+                    "red",
+                ),
+                card(
+                    "Unread notifications",
+                    value("notifications_unread"),
+                    "Messages waiting for you",
+                    "bell",
+                    "/driver/notifications",
+                    "amber",
+                ),
             ]
         return []
+
+    @rx.event
+    def load_dashboard_metrics(self):
+        if self.page_key not in DASHBOARD_PAGES:
+            return
+        self.dashboard_loading = True
+        script = f"""
+        (async () => {{
+            try {{
+                const response = await fetch({json.dumps(DASHBOARD_URL)}, {{ credentials: 'include' }});
+                let body = {{}};
+                try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
+                if (!response.ok) {{
+                    return JSON.stringify({{ status: 'error', message: body.detail || ('Dashboard request failed (HTTP ' + response.status + ').') }});
+                }}
+                return JSON.stringify({{ status: 'ok', data: body }});
+            }} catch (error) {{
+                return JSON.stringify({{ status: 'error', message: 'Could not reach the dashboard API.' }});
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_dashboard_metrics)
+
+    @rx.event
+    def handle_dashboard_metrics(self, result: str):
+        self.dashboard_loading = False
+        try:
+            payload = json.loads(result)
+        except json.JSONDecodeError:
+            self.dashboard_error = "The dashboard response could not be read."
+            return
+        if payload.get("status") != "ok":
+            # Keep the last good figures visible, but say they could not be refreshed.
+            self.dashboard_error = payload.get("message", "The dashboard could not be refreshed.")
+            return
+        data = payload.get("data", {})
+        if data.get("role") != self.user_role:
+            return
+        metrics = data.get("metrics", {})
+        self.dashboard_metrics = {key: str(val) for key, val in metrics.items()}
+        if "notifications_unread" in metrics:
+            self.notifications_unread = int(metrics["notifications_unread"])
+        self.dashboard_error = ""
+        generated = self._parse_time(data.get("generated_at", ""))
+        if generated:
+            self.dashboard_updated_at = generated.strftime("%H:%M")
+            hour = generated.hour
+            self.greeting_period = (
+                "Good morning" if 5 <= hour < 12 else "Good afternoon" if 12 <= hour < 17 else "Good evening"
+            )
+
+    @rx.event
+    def poll_live_data(self, _value: str = ""):
+        """Runs every minute while a portal page is open."""
+        if not self.authenticated:
+            return
+        events = [PortalState.load_notifications]
+        if self.page_key in DASHBOARD_PAGES:
+            events.append(PortalState.load_dashboard_metrics)
+        return events
+
+    # ----- In-app notifications --------------------------------------------------
+
+    @rx.event
+    def load_notifications(self):
+        script = f"""
+        (async () => {{
+            const base = {json.dumps(NOTIFICATIONS_URL)};
+            try {{
+                const [latest, unread] = await Promise.all([
+                    fetch(base + '?page_size=8', {{ credentials: 'include' }}),
+                    fetch(base + '?is_read=false&page_size=1', {{ credentials: 'include' }}),
+                ]);
+                if (!latest.ok || !unread.ok) {{
+                    return JSON.stringify({{ status: 'error', message: 'Notifications could not be loaded.' }});
+                }}
+                const latestBody = await latest.json();
+                const unreadBody = await unread.json();
+                const rows = Array.isArray(latestBody) ? latestBody : (latestBody.results || []);
+                return JSON.stringify({{
+                    status: 'ok',
+                    unread: Number(unreadBody.count !== undefined ? unreadBody.count : 0),
+                    items: rows.map((row) => ({{
+                        id: String(row.id),
+                        title: row.title || '',
+                        body: row.body || '',
+                        is_read: row.is_read ? 'true' : 'false',
+                        created_at: row.created_at || ''
+                    }}))
+                }});
+            }} catch (error) {{
+                return JSON.stringify({{ status: 'error', message: 'Could not reach the notifications API.' }});
+            }}
+        }})()
+        """
+        return rx.call_script(script, callback=PortalState.handle_notifications)
+
+    @rx.event
+    def handle_notifications(self, result: str):
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.notifications_error = "Notifications could not be read."
+            return
+        if data.get("status") != "ok":
+            self.notifications_error = data.get("message", "Notifications could not be loaded.")
+            return
+        self.notifications_error = ""
+        self.notifications_unread = int(data.get("unread", 0))
+        items = []
+        for item in data.get("items", []):
+            items.append({**item, "when": self._relative_time(item.get("created_at", ""))})
+        self.notifications = items
+
+    def _notification_action_script(self, path: str) -> str:
+        return f"""
+        (async () => {{
+            try {{
+                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
+                if (!csrfResponse.ok) return JSON.stringify({{ status: 'error' }});
+                const csrf = await csrfResponse.json();
+                const response = await fetch({json.dumps(NOTIFICATIONS_URL)} + {json.dumps(path)}, {{
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {{ 'X-CSRFToken': csrf.csrfToken }}
+                }});
+                return JSON.stringify({{ status: response.ok ? 'ok' : 'error' }});
+            }} catch (error) {{
+                return JSON.stringify({{ status: 'error' }});
+            }}
+        }})()
+        """
+
+    @rx.event
+    def mark_notification_read(self, notification_id: str):
+        if not str(notification_id).isdigit():
+            return
+        return rx.call_script(
+            self._notification_action_script(f"{notification_id}/read/"),
+            callback=PortalState.handle_notification_action,
+        )
+
+    @rx.event
+    def mark_all_notifications_read(self):
+        return rx.call_script(
+            self._notification_action_script("read_all/"),
+            callback=PortalState.handle_notification_action,
+        )
+
+    @rx.event
+    def handle_notification_action(self, result: str):
+        try:
+            ok = json.loads(result).get("status") == "ok"
+        except json.JSONDecodeError:
+            ok = False
+        if not ok:
+            self.notifications_error = "The notification could not be updated."
+        events = [PortalState.load_notifications]
+        if self.page_key in DASHBOARD_PAGES:
+            events.append(PortalState.load_dashboard_metrics)
+        return events
+
+    # ----- Helpers ------------------------------------------------------------------
+
+    @staticmethod
+    def _parse_time(value: str):
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=NAIROBI)
+        return parsed.astimezone(NAIROBI)
+
+    @classmethod
+    def _relative_time(cls, value: str) -> str:
+        moment = cls._parse_time(value)
+        if moment is None:
+            return ""
+        seconds = int((datetime.now(NAIROBI) - moment).total_seconds())
+        if seconds < 60:
+            return "Just now"
+        if seconds < 3600:
+            return f"{seconds // 60} min ago"
+        if seconds < 86400:
+            hours = seconds // 3600
+            return f"{hours} hour{'s' if hours != 1 else ''} ago"
+        if seconds < 7 * 86400:
+            days = seconds // 86400
+            return f"{days} day{'s' if days != 1 else ''} ago"
+        return moment.strftime("%d %b %Y")
