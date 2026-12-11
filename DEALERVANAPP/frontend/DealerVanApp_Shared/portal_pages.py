@@ -972,7 +972,7 @@ def _page_body(page_key: str) -> rx.Component:
                     PortalState.loading,
                     rx.box(
                         rx.spinner(size="2"),
-                        rx.text("Loading your overview?", class_name="state-text"),
+                        rx.text("Loading your overview…", class_name="state-text"),
                         class_name="state-panel dashboard-loading",
                     ),
                     rx.grid(
