@@ -127,7 +127,7 @@ DATABASES = {
             "HOST": env("POSTGRES_HOST", default="127.0.0.1"),
             "PORT": env("POSTGRES_PORT", default="5432"),
             "OPTIONS": {
-                "sslmode": "require",
+                "sslmode": env("POSTGRES_SSLMODE", default="require"),
                 "connect_timeout": 10,
             },
         }

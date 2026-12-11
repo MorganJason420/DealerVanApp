@@ -12,6 +12,7 @@ from apps.fleet.models import (
 )
 from apps.organisation.models import DriverAssignment, Outlet
 from common.permissions import IsActiveUser, IsAdministrator
+from common.rls import unrestricted_visibility
 from django.db import transaction
 from django.db.models import Max, Q
 from django.utils import timezone
@@ -103,7 +104,11 @@ def _validate_trip_assignment(trip, effective_date=None):
     ).filter(Q(driver=driver) | Q(vehicle=vehicle))
     if trip.pk:
         conflicts = conflicts.exclude(pk=trip.pk)
-    if conflicts.exists():
+    # Other drivers' trips are hidden from a Driver by row-level security, so
+    # check conflicts with full visibility (only a yes/no answer is used).
+    with transaction.atomic(), unrestricted_visibility():
+        has_conflict = conflicts.exists()
+    if has_conflict:
         raise serializers.ValidationError("Driver or vehicle already has a trip scheduled for this date.")
 
 
@@ -427,7 +432,9 @@ class TripViewSet(viewsets.ModelViewSet):
                 scheduled_date=timezone.localdate(),
                 status__in=(Trip.Status.SCHEDULED, Trip.Status.ASSIGNED),
             ).filter(Q(driver=trip.driver) | Q(vehicle=trip.vehicle)).exclude(pk=trip.pk)
-            if conflicts.exists() or scheduled_conflicts.exists():
+            with unrestricted_visibility():
+                has_conflict = conflicts.exists() or scheduled_conflicts.exists()
+            if has_conflict:
                 raise serializers.ValidationError("Driver or vehicle already has a conflicting active trip.")
 
             old_status = trip.status

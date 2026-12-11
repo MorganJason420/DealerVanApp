@@ -1,8 +1,10 @@
 from datetime import timedelta
+from unittest import skipUnless
 
 from apps.accounts.models import User
 from apps.fleet.models import Vehicle, VehicleDriverAssignment, VehicleOutletAssignment
 from apps.organisation.models import County, DriverAssignment, Outlet
+from django.db import connection
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
@@ -311,3 +313,70 @@ class TripOperationsApiTests(APITestCase):
             intervention.data["status_history"][-1]["action"],
             "ADMIN_TRIP_INTERVENTION",
         )
+
+
+@skipUnless(connection.vendor == "postgresql", "Row-level security is PostgreSQL-only.")
+class TripConflictRowLevelSecurityTests(APITestCase):
+    """A Driver cannot see other drivers' trips, but conflicts must still be caught."""
+
+    # Reuse the fixtures without re-running the inherited API tests.
+    setUp = TripOperationsApiTests.setUp
+    _create_user = TripOperationsApiTests._create_user
+
+    def _set_actor(self, actor_id, role):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT set_config('dealervan.actor_id', %s, false), "
+                "set_config('dealervan.actor_role', %s, false)",
+                [str(actor_id), role],
+            )
+
+    def test_driver_cannot_start_overdue_trip_when_vehicle_is_booked_today_by_another_driver(self):
+        today = timezone.localdate()
+        VehicleDriverAssignment.objects.create(
+            vehicle=self.vehicle,
+            driver=self.other_driver,
+            effective_from=today - timedelta(days=30),
+            effective_to=today + timedelta(days=30),
+        )
+        self._set_actor(self.admin.pk, User.Role.ADMINISTRATOR)
+        overdue = Trip.objects.create(
+            reference="TRIP-RLS-OVERDUE",
+            driver=self.driver,
+            vehicle=self.vehicle,
+            outlet=self.outlet,
+            origin="Nairobi",
+            destination="Thika",
+            purpose="Delivery",
+            scheduled_date=today - timedelta(days=1),
+            status=Trip.Status.ASSIGNED,
+            created_by=self.admin,
+        )
+        Trip.objects.create(
+            reference="TRIP-RLS-TODAY",
+            driver=self.other_driver,
+            vehicle=self.vehicle,
+            outlet=self.outlet,
+            origin="Nairobi",
+            destination="Nakuru",
+            purpose="Delivery",
+            scheduled_date=today,
+            status=Trip.Status.ASSIGNED,
+            created_by=self.admin,
+        )
+        self._set_actor(0, "")
+
+        self.client.force_login(self.driver)
+        response = self.client.post(
+            f"/api/v1/trips/{overdue.pk}/start/",
+            {"start_odometer": 1000},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self._set_actor(self.admin.pk, User.Role.ADMINISTRATOR)
+        overdue.refresh_from_db()
+        self.assertEqual(overdue.status, Trip.Status.ASSIGNED)
+        # The Driver's own view must still be restricted after the check.
+        self._set_actor(self.driver.pk, User.Role.DRIVER)
+        self.assertFalse(Trip.objects.filter(reference="TRIP-RLS-TODAY").exists())
