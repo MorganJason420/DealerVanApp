@@ -1,6 +1,7 @@
-from apps.organisation.models import Outlet
 from django.conf import settings
 from django.db import models
+
+from apps.organisation.models import Outlet
 
 
 class FieldActivity(models.Model):

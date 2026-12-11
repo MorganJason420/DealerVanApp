@@ -1,8 +1,9 @@
+from django.test import TestCase
+from rest_framework.test import APIClient
+
 from apps.accounts.models import User
 from apps.audit.models import AuditEvent
 from apps.fleet.models import Vehicle
-from django.test import TestCase
-from rest_framework.test import APIClient
 
 from .models import County, Outlet
 

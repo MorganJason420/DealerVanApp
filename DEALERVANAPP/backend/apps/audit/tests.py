@@ -2,15 +2,16 @@ from datetime import date
 from types import SimpleNamespace
 from unittest import skipUnless
 
-from apps.accounts.models import User
-from apps.fleet.models import Vehicle
-from apps.notifications.models import Notification
-from apps.trips.models import Trip
 from common.middleware import ActorContextMiddleware
 from django.contrib.auth.models import AnonymousUser
 from django.db import connection
 from django.http import HttpResponse
 from django.test import TransactionTestCase
+
+from apps.accounts.models import User
+from apps.fleet.models import Vehicle
+from apps.notifications.models import Notification
+from apps.trips.models import Trip
 
 
 @skipUnless(connection.vendor == "postgresql", "PostgreSQL RLS integration tests")

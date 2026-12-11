@@ -1,11 +1,12 @@
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
-from apps.fleet.models import VehicleOutletAssignment
-from apps.organisation.models import Outlet
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers
+
+from apps.fleet.models import VehicleOutletAssignment
+from apps.organisation.models import Outlet
 
 from .models import AirtimeTransaction, Expense, FuelTransaction
 

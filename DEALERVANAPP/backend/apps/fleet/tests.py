@@ -1,14 +1,15 @@
 from datetime import timedelta
 
-from apps.accounts.models import User
-from apps.audit.models import AuditEvent
-from apps.documents.models import Document
-from apps.organisation.models import County, DriverAssignment, Outlet
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
+
+from apps.accounts.models import User
+from apps.audit.models import AuditEvent
+from apps.documents.models import Document
+from apps.organisation.models import County, DriverAssignment, Outlet
 
 from .models import (
     ComplianceRecord,

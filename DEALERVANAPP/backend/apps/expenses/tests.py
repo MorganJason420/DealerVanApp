@@ -1,12 +1,13 @@
 from datetime import timedelta
 
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
 from apps.accounts.models import User
 from apps.audit.models import AuditEvent
 from apps.fleet.models import Vehicle, VehicleOutletAssignment
 from apps.organisation.models import County, Outlet
-from django.test import TestCase
-from django.utils import timezone
-from rest_framework.test import APIClient
 
 from .models import AirtimeTransaction, Expense, FuelTransaction
 
