@@ -409,3 +409,53 @@ class AdministratorAccountApiTests(TestCase):
         )
         self.assertNotIn("password", str(event.before).lower())
         self.assertNotIn("password", str(event.after).lower())
+
+
+
+class LogoutTests(TestCase):
+    """Logout must always end the session, even from the cross-origin frontend."""
+
+    FRONTEND = "https://dealervan-frontend.example.com"
+
+    def setUp(self):
+        User.objects.create_user(
+            phone="+254700000501",
+            password="SecurePassword123!",
+            full_name="Logout Tester",
+            role=User.Role.DRIVER,
+            status=User.Status.ACTIVE,
+        )
+        self.client = APIClient(enforce_csrf_checks=True)
+        self.headers = {"HTTP_ORIGIN": self.FRONTEND, "secure": True}
+
+    def _login(self):
+        token = self.client.get("/api/v1/accounts/csrf-token/", secure=True).data["csrfToken"]
+        response = self.client.post(
+            "/api/v1/accounts/login/",
+            {"phone": "+254700000501", "password": "SecurePassword123!"},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/accounts/me/", secure=True).status_code, 200)
+
+    def test_logout_with_csrf_token_ends_session(self):
+        with self.settings(CSRF_TRUSTED_ORIGINS=[self.FRONTEND]):
+            self._login()
+            token = self.client.get("/api/v1/accounts/csrf-token/", secure=True).data["csrfToken"]
+            response = self.client.post("/api/v1/accounts/logout/", HTTP_X_CSRFTOKEN=token, **self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/accounts/me/", secure=True).status_code, 403)
+
+    def test_logout_succeeds_even_when_csrf_check_would_fail(self):
+        with self.settings(CSRF_TRUSTED_ORIGINS=[self.FRONTEND]):
+            self._login()
+        with self.settings(CSRF_TRUSTED_ORIGINS=[]):
+            response = self.client.post("/api/v1/accounts/logout/", HTTP_X_CSRFTOKEN="stale", **self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/accounts/me/", secure=True).status_code, 403)
+
+    def test_logout_with_expired_session_succeeds(self):
+        response = self.client.post("/api/v1/accounts/logout/", **self.headers)
+        self.assertEqual(response.status_code, 200)

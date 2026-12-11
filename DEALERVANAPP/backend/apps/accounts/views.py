@@ -8,10 +8,11 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from rest_framework import generics
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import api_view
 from rest_framework.decorators import permission_classes as drf_permission_classes
 from rest_framework.exceptions import NotFound, ValidationError
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -215,8 +216,23 @@ class LoginView(APIView):
         return Response(UserSerializer(s.validated_data["user"]).data)
 
 
+class _SessionAuthenticationWithoutCsrf(SessionAuthentication):
+    """Session auth that skips DRF's CSRF check. Only used for logout."""
+
+    def enforce_csrf(self, request):
+        return None
+
+
 class LogoutView(APIView):
-    permission_classes = [IsAuthenticated]
+    """End the session. Always succeeds, so a user can never get stuck signed in.
+
+    Logout is deliberately exempt from CSRF and from the signed-in requirement:
+    an expired session or a stale CSRF token must not leave the browser holding
+    a live session. The worst a forged request can do is sign someone out.
+    """
+
+    authentication_classes = [_SessionAuthenticationWithoutCsrf]
+    permission_classes = [AllowAny]
 
     def post(self, r):
         logout(r)
