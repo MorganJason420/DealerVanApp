@@ -50,15 +50,24 @@ def _administrator_metrics(now) -> dict:
         lines_in_stock=Count("id", filter=Q(status=Line.Status.IN_STOCK)),
         lines_allocated=Count("id", filter=Q(status=Line.Status.ALLOCATED)),
         lines_registered=Count("id", filter=Q(status=Line.Status.REGISTERED)),
+        lines_deactivated=Count("id", filter=Q(status=Line.Status.DEACTIVATED)),
     )
     vehicles = Vehicle.objects.aggregate(
         vehicles_active=Count("id", filter=~Q(status=Vehicle.Status.RETIRED)),
         vehicles_available=Count("id", filter=Q(status=Vehicle.Status.AVAILABLE)),
+        vehicles_assigned=Count("id", filter=Q(status=Vehicle.Status.ASSIGNED)),
+        vehicles_on_trip=Count("id", filter=Q(status=Vehicle.Status.ON_TRIP)),
         vehicles_under_maintenance=Count("id", filter=Q(status=Vehicle.Status.UNDER_MAINTENANCE)),
+        vehicles_out_of_service=Count("id", filter=Q(status=Vehicle.Status.OUT_OF_SERVICE)),
     )
     trips = Trip.objects.aggregate(
         trips_in_progress=Count("id", filter=Q(status=Trip.Status.IN_PROGRESS)),
         trips_upcoming=Count("id", filter=Q(status__in=UPCOMING_TRIP_STATUSES)),
+        trips_today=Count(
+            "id",
+            filter=Q(scheduled_date=timezone.localdate(now))
+            & ~Q(status__in=(Trip.Status.CANCELLED, Trip.Status.ABORTED)),
+        ),
     )
     expenses = Expense.objects.filter(is_void=False).aggregate(
         expenses_total=Sum("amount"),
@@ -74,6 +83,9 @@ def _administrator_metrics(now) -> dict:
         **trips,
         "incidents_open": VehicleIncident.objects.filter(
             status__in=OPEN_INCIDENT_STATUSES
+        ).count(),
+        "incidents_action_required": VehicleIncident.objects.filter(
+            status=VehicleIncident.Status.ACTION_REQUIRED
         ).count(),
         "expenses_month": _money(expenses["expenses_month"]),
         "expenses_total": _money(expenses["expenses_total"]),
@@ -121,9 +133,20 @@ def _driver_metrics(user) -> dict:
         .order_by("-effective_from", "-pk")
         .first()
     )
+    upcoming = (
+        Trip.objects.filter(driver=user, status__in=UPCOMING_TRIP_STATUSES)
+        .order_by("scheduled_date", "pk")
+        .first()
+    )
+    active = Trip.objects.filter(driver=user, status=Trip.Status.IN_PROGRESS).order_by("pk").first()
     return {
         **trips,
         **incidents,
+        "next_trip_reference": upcoming.reference if upcoming else "",
+        "next_trip_route": f"{upcoming.origin} → {upcoming.destination}" if upcoming else "",
+        "next_trip_date": upcoming.scheduled_date.isoformat() if upcoming else "",
+        "active_trip_reference": active.reference if active else "",
+        "active_trip_route": f"{active.origin} → {active.destination}" if active else "",
         "vehicle_registration": assignment.vehicle.registration_number if assignment else "",
         "vehicle_status": assignment.vehicle.get_status_display() if assignment else "",
     }

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
@@ -16,6 +17,37 @@ DASHBOARD_PAGES = ("admin-dashboard", "ambassador-dashboard", "driver-dashboard"
 NOTIFICATIONS_URL = f"{API_BASE}/api/v1/notifications/"
 DASHBOARD_URL = f"{API_BASE}/api/v1/reports/dashboard/"
 NAIROBI = ZoneInfo("Africa/Nairobi")
+
+_ENUM_VALUE = re.compile(r"^[A-Z]+(_[A-Z]+)*$")
+_ISO_DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _readable_cell(value: str) -> str:
+    """Turn API codes and ISO timestamps into text people read easily.
+
+    ACTION_REQUIRED -> Action required, 2026-12-11T23:00:53+03:00 -> 11 Dec 2026, 23:00.
+    Serial numbers, references and plates are left alone.
+    """
+    if not isinstance(value, str):
+        return value
+    if _ENUM_VALUE.match(value) and len(value) > 3:
+        return value.replace("_", " ").capitalize()
+    if _ISO_DATETIME.match(value):
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+        if moment.tzinfo is not None:
+            moment = moment.astimezone(NAIROBI)
+        return moment.strftime("%-d %b %Y, %H:%M")
+    if _ISO_DATE.match(value):
+        try:
+            return datetime.fromisoformat(value).strftime("%-d %b %Y")
+        except ValueError:
+            return value
+    return value
+
 
 ROLE_PREFIX = {
     "ADMINISTRATOR": "/admin",
@@ -787,19 +819,35 @@ class PortalState(rx.State):
         self.loading = True
         script = f"""
         (async () => {{
+            const sessionEnded = async () => {{
+                try {{
+                    const me = await fetch({json.dumps(ME_URL)}, {{ credentials: 'include' }});
+                    return me.status === 401 || me.status === 403;
+                }} catch (error) {{
+                    return false;
+                }}
+            }};
             try {{
-                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
-                if (!csrfResponse.ok) return JSON.stringify({{ status: 'error', message: 'Could not obtain a CSRF token.' }});
-                const csrf = await csrfResponse.json();
+                let headers = {{}};
+                try {{
+                    const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
+                    if (csrfResponse.ok) headers = {{ 'X-CSRFToken': (await csrfResponse.json()).csrfToken }};
+                }} catch (error) {{}}
                 const response = await fetch({json.dumps(LOGOUT_URL)}, {{
                     method: 'POST',
                     credentials: 'include',
-                    headers: {{ 'X-CSRFToken': csrf.csrfToken }}
+                    headers
                 }});
-                if (!response.ok) return JSON.stringify({{ status: 'error', message: 'Logout failed (HTTP ' + response.status + ').' }});
-                return JSON.stringify({{ status: 'logged_out' }});
+                if (response.ok || await sessionEnded()) return JSON.stringify({{ status: 'logged_out' }});
+                let detail = '';
+                try {{ detail = (await response.json()).detail || ''; }} catch (error) {{}}
+                return JSON.stringify({{
+                    status: 'error',
+                    message: 'Sign out failed (HTTP ' + response.status + ')' + (detail ? ': ' + detail : '.')
+                }});
             }} catch (error) {{
-                return JSON.stringify({{ status: 'error', message: 'Could not reach the Django API. Check the backend and CORS configuration.' }});
+                if (await sessionEnded()) return JSON.stringify({{ status: 'logged_out' }});
+                return JSON.stringify({{ status: 'error', message: 'Could not reach the Django API to sign out.' }});
             }}
         }})()
         """
@@ -814,8 +862,8 @@ class PortalState(rx.State):
             self.error_message = "The logout response could not be read."
             return
         if data.get("status") != "logged_out":
-            self.error_message = data.get("message", "Logout failed.")
-            return
+            self.error_message = data.get("message", "Sign out failed.")
+            return rx.toast.error(self.error_message, position="top-center")
         self._clear_user()
         self.auth_checked = True
         return rx.redirect("/")
@@ -942,12 +990,13 @@ class PortalState(rx.State):
         self.page_note = spec.get("note", "")
 
         resources = {}
+        page_size = 8 if page_key in DASHBOARD_PAGES else 50
         for name, resource in spec.get("resources", {}).items():
             path = resource["path"]
             if "?" in path:
-                path = f"{path}&page_size=50&page={self.current_page}"
+                path = f"{path}&page_size={page_size}&page={self.current_page}"
             else:
-                path = f"{path}?page_size=50&page={self.current_page}"
+                path = f"{path}?page_size={page_size}&page={self.current_page}"
             resources[name] = {
                 "path": path,
                 "fields": resource["fields"],
@@ -1604,7 +1653,7 @@ class PortalState(rx.State):
             self.has_next = False
         else:
             self.error_message = ""
-            self.table_rows = resource.get("rows", [])
+            self.table_rows = [[_readable_cell(cell) for cell in row] for row in resource.get("rows", [])]
             self.total_records = int(resource.get("count", len(self.table_rows)))
             self.has_next = bool(resource.get("has_next", False))
 
@@ -1702,168 +1751,300 @@ class PortalState(rx.State):
 
     # ----- Live dashboard metrics ----------------------------------------------
 
-    @rx.var
-    def dashboard_cards(self) -> list[dict[str, str]]:
-        """Cards for the signed-in role, built from exact server-side metrics."""
-        m = self.dashboard_metrics
-        if not m:
+    def _metric(self, key: str) -> int:
+        try:
+            return int(self.dashboard_metrics.get(key, "0") or 0)
+        except ValueError:
+            return 0
+
+    @staticmethod
+    def _plural(count: int, singular: str, plural: str = "") -> str:
+        return f"{count:,} {singular if count == 1 else (plural or singular + 's')}"
+
+    @staticmethod
+    def _kes(value: str, compact: bool = False) -> str:
+        try:
+            amount = Decimal(value or "0")
+        except (InvalidOperation, ValueError):
+            amount = Decimal(0)
+        if compact and amount >= 1_000_000:
+            return f"KES {amount / 1_000_000:,.1f}M"
+        if compact and amount >= 10_000:
+            return f"KES {amount / 1_000:,.0f}K"
+        return f"KES {amount:,.2f}"
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def dashboard_ready(self) -> bool:
+        return bool(self.dashboard_metrics)
+
+    @rx.var(cache=False)
+    def today_label(self) -> str:
+        return datetime.now(NAIROBI).strftime("%A, %-d %B")
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def attention_items(self) -> list[dict[str, str]]:
+        """Things the user should act on, most urgent first. Empty means all clear."""
+        if not self.dashboard_metrics:
             return []
+        m = self._metric
+        items: list[dict[str, str]] = []
 
-        def value(key: str) -> str:
-            return m.get(key, "0")
+        def add(tone, icon, title, detail, action, href):
+            items.append(
+                {"tone": tone, "icon": icon, "title": title, "detail": detail, "action": action, "href": href}
+            )
 
-        def money(key: str) -> str:
-            try:
-                return f"KES {Decimal(m.get(key, '0')):,.2f}"
-            except (InvalidOperation, ValueError):
-                return "KES 0.00"
+        if self.user_role == "ADMINISTRATOR":
+            if m("incidents_action_required"):
+                add(
+                    "critical", "octagon-alert",
+                    self._plural(m("incidents_action_required"), "incident needs action", "incidents need action"),
+                    f"{m('incidents_open'):,} open in total",
+                    "Review incidents", "/admin/incidents",
+                )
+            elif m("incidents_open"):
+                add(
+                    "serious", "triangle-alert",
+                    self._plural(m("incidents_open"), "open incident"),
+                    "Reported or under review",
+                    "Review incidents", "/admin/incidents",
+                )
+            if m("pending_approvals"):
+                add(
+                    "warning", "user-round-check",
+                    self._plural(m("pending_approvals"), "account waiting for approval", "accounts waiting for approval"),
+                    "New Brand Ambassadors and Drivers can't sign in until approved",
+                    "Review accounts", "/admin/approvals",
+                )
+            if m("vehicles_out_of_service"):
+                add(
+                    "serious", "circle-off",
+                    self._plural(m("vehicles_out_of_service"), "vehicle out of service", "vehicles out of service"),
+                    "Not available for trips",
+                    "Open fleet", "/admin/vehicles",
+                )
+            if m("vehicles_under_maintenance"):
+                add(
+                    "info", "wrench",
+                    self._plural(m("vehicles_under_maintenance"), "vehicle in maintenance", "vehicles in maintenance"),
+                    "Check service records and return dates",
+                    "Open maintenance", "/admin/maintenance",
+                )
+            if m("lines_in_stock") == 0:
+                add(
+                    "warning", "package-open",
+                    "No SIM lines in stock",
+                    "Import a batch before allocating more lines",
+                    "Import a batch", "/admin/batches",
+                )
+        elif self.user_role == "BRAND_AMBASSADOR":
+            if m("lines_allocated"):
+                add(
+                    "warning", "scan-line",
+                    self._plural(m("lines_allocated"), "SIM line to register", "SIM lines to register"),
+                    "Allocated to you and not yet registered to a customer",
+                    "Register a SIM", "/ambassador/register-sim",
+                )
+            if m("activities_today") == 0:
+                add(
+                    "info", "clipboard-list",
+                    "No field activity logged today",
+                    "Record your visits and distributions as you go",
+                    "Log activity", "/ambassador/activities",
+                )
+            if m("notifications_unread"):
+                add(
+                    "info", "bell",
+                    self._plural(m("notifications_unread"), "unread notification"),
+                    "Messages from your administrators",
+                    "Read now", "/ambassador/notifications",
+                )
+        elif self.user_role == "DRIVER":
+            if m("incidents_open"):
+                add(
+                    "serious", "triangle-alert",
+                    self._plural(m("incidents_open"), "open incident"),
+                    "Follow up with your administrator if anything has changed",
+                    "My incidents", "/driver/incidents",
+                )
+            if m("notifications_unread"):
+                add(
+                    "info", "bell",
+                    self._plural(m("notifications_unread"), "unread notification"),
+                    "Messages from your administrators",
+                    "Read now", "/driver/notifications",
+                )
+        return items
 
-        def card(label, val, note, icon, href, tone):
-            return {"label": label, "value": val, "note": note, "icon": icon, "href": href, "tone": tone}
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def kpis(self) -> list[dict[str, str]]:
+        """The handful of headline figures shown in one row."""
+        if not self.dashboard_metrics:
+            return []
+        m = self._metric
+        d = self.dashboard_metrics
+
+        def kpi(label, value, detail, href):
+            return {"label": label, "value": value, "detail": detail, "href": href}
 
         if self.user_role == "ADMINISTRATOR":
             return [
-                card("Brand Ambassadors", value("ambassadors_active"), "Active accounts", "users", "/admin/users", "blue"),
-                card("Drivers", value("drivers_active"), "Active accounts", "id-card", "/admin/users", "teal"),
-                card(
-                    "Pending approvals",
-                    value("pending_approvals"),
-                    "Accounts awaiting review",
-                    "user-round-check",
-                    "/admin/approvals",
-                    "amber",
+                kpi(
+                    "Field team",
+                    f"{m('ambassadors_active') + m('drivers_active'):,}",
+                    f"{self._plural(m('ambassadors_active'), 'ambassador')} · {self._plural(m('drivers_active'), 'driver')}",
+                    "/admin/users",
                 ),
-                card(
-                    "SIM lines in stock",
-                    value("lines_in_stock"),
-                    f"{value('lines_allocated')} allocated to ambassadors",
-                    "card-sim",
-                    "/admin/lines",
-                    "violet",
-                ),
-                card(
-                    "Registered SIM lines",
-                    value("lines_registered"),
-                    f"{value('lines_registered_month')} registered this month",
-                    "clipboard-check",
-                    "/admin/reports/registrations",
-                    "green",
-                ),
-                card(
-                    "Vehicles",
-                    value("vehicles_active"),
-                    f"{value('vehicles_available')} available · {value('vehicles_under_maintenance')} in maintenance",
-                    "truck",
-                    "/admin/vehicles",
-                    "blue",
-                ),
-                card(
-                    "Trips in progress",
-                    value("trips_in_progress"),
-                    f"{value('trips_upcoming')} scheduled or assigned",
-                    "route",
+                kpi(
+                    "Trips today",
+                    f"{m('trips_today'):,}",
+                    f"{m('trips_in_progress'):,} on the road now",
                     "/admin/trips",
-                    "teal",
                 ),
-                card(
-                    "Open incidents",
-                    value("incidents_open"),
-                    "Reported, under review or action required",
-                    "triangle-alert",
-                    "/admin/incidents",
-                    "red",
+                kpi(
+                    "SIMs registered this month",
+                    f"{m('lines_registered_month'):,}",
+                    f"{m('lines_registered'):,} registered in total",
+                    "/admin/reports/registrations",
                 ),
-                card(
-                    "Expenses this month",
-                    money("expenses_month"),
-                    f"All time: {money('expenses_total')}",
-                    "receipt",
+                kpi(
+                    "Spend this month",
+                    self._kes(d.get("expenses_month", "0"), compact=True),
+                    f"{self._kes(d.get('expenses_total', '0'), compact=True)} all time",
                     "/admin/expenses",
-                    "amber",
                 ),
             ]
         if self.user_role == "BRAND_AMBASSADOR":
             return [
-                card(
-                    "Lines to register",
-                    value("lines_allocated"),
-                    "Allocated to you, not yet registered",
-                    "card-sim",
-                    "/ambassador/lines",
-                    "blue",
-                ),
-                card(
+                kpi(
                     "Registered this month",
-                    value("registrations_month"),
-                    "SIM lines you registered this month",
-                    "scan-line",
+                    f"{m('registrations_month'):,}",
+                    f"{m('lines_registered'):,} in total",
                     "/ambassador/register-sim",
-                    "green",
                 ),
-                card(
-                    "Registered lines",
-                    value("lines_registered"),
-                    "All time, on lines allocated to you",
-                    "clipboard-check",
-                    "/ambassador/lines",
-                    "blue",
-                ),
-                card(
-                    "Field activities today",
-                    value("activities_today"),
-                    f"{value('activities_month')} this month",
-                    "clipboard-list",
+                kpi(
+                    "Activities today",
+                    f"{m('activities_today'):,}",
+                    f"{m('activities_month'):,} this month",
                     "/ambassador/activities",
-                    "teal",
                 ),
-                card(
+                kpi(
                     "Customers reached",
-                    value("customers_month"),
+                    f"{m('customers_month'):,}",
                     "This month",
-                    "users",
                     "/ambassador/activities",
-                    "violet",
-                ),
-                card(
-                    "Unread notifications",
-                    value("notifications_unread"),
-                    "Messages waiting for you",
-                    "bell",
-                    "/ambassador/notifications",
-                    "amber",
                 ),
             ]
         if self.user_role == "DRIVER":
             return [
-                card(
-                    "Assigned vehicle",
-                    m.get("vehicle_registration") or "None",
-                    m.get("vehicle_status") or "No vehicle assigned today",
-                    "truck",
-                    "/driver/vehicle",
-                    "violet",
-                ),
-                card("Upcoming trips", value("trips_upcoming"), "Scheduled or assigned to you", "calendar-days", "/driver/trips", "blue"),
-                card("Trips in progress", value("trips_in_progress"), "Currently on the road", "route", "/driver/trips", "teal"),
-                card("Completed trips", value("trips_completed"), "All time", "circle-check", "/driver/trips", "green"),
-                card(
-                    "Open incidents",
-                    value("incidents_open"),
-                    f"{value('incidents_total')} reported in total",
-                    "triangle-alert",
+                kpi("Upcoming trips", f"{m('trips_upcoming'):,}", "Scheduled or assigned", "/driver/trips"),
+                kpi("Completed trips", f"{m('trips_completed'):,}", "All time", "/driver/trips"),
+                kpi(
+                    "Incidents reported",
+                    f"{m('incidents_total'):,}",
+                    f"{m('incidents_open'):,} still open",
                     "/driver/incidents",
-                    "red",
-                ),
-                card(
-                    "Unread notifications",
-                    value("notifications_unread"),
-                    "Messages waiting for you",
-                    "bell",
-                    "/driver/notifications",
-                    "amber",
                 ),
             ]
         return []
+
+    def _segments(self, parts: list[tuple[str, str, str]]) -> list[dict[str, str]]:
+        """Parts of one whole for a segmented bar: name, metric key, colour class."""
+        values = [(name, self._metric(key), tone) for name, key, tone in parts]
+        total = sum(value for _, value, _ in values)
+        segments = []
+        for name, value, tone in values:
+            share = (value / total * 100) if total else 0
+            segments.append(
+                {
+                    "name": name,
+                    "value": f"{value:,}",
+                    "share": f"{share:.0f}%" if total else "—",
+                    "width": f"{share:.4f}%",
+                    "tone": tone,
+                    "show": "true" if value else "false",
+                    "label": f"{name}: {value:,} ({share:.0f}%)" if total else f"{name}: 0",
+                }
+            )
+        return segments
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def sim_segments(self) -> list[dict[str, str]]:
+        if self.user_role == "ADMINISTRATOR":
+            return self._segments(
+                [
+                    ("In stock", "lines_in_stock", "ord-1"),
+                    ("Allocated", "lines_allocated", "ord-2"),
+                    ("Registered", "lines_registered", "ord-3"),
+                    ("Deactivated", "lines_deactivated", "muted"),
+                ]
+            )
+        if self.user_role == "BRAND_AMBASSADOR":
+            return self._segments(
+                [
+                    ("Waiting to register", "lines_allocated", "ord-2"),
+                    ("Registered", "lines_registered", "ord-3"),
+                ]
+            )
+        return []
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def sim_total(self) -> str:
+        keys = (
+            ("lines_in_stock", "lines_allocated", "lines_registered", "lines_deactivated")
+            if self.user_role == "ADMINISTRATOR"
+            else ("lines_allocated", "lines_registered")
+        )
+        return f"{sum(self._metric(key) for key in keys):,}"
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def fleet_segments(self) -> list[dict[str, str]]:
+        if self.user_role != "ADMINISTRATOR":
+            return []
+        return self._segments(
+            [
+                ("Available", "vehicles_available", "cat-1"),
+                ("Assigned", "vehicles_assigned", "cat-2"),
+                ("On a trip", "vehicles_on_trip", "cat-3"),
+                ("In maintenance", "vehicles_under_maintenance", "cat-4"),
+                ("Out of service", "vehicles_out_of_service", "cat-5"),
+            ]
+        )
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def fleet_total(self) -> str:
+        return f"{self._metric('vehicles_active'):,}"
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def driver_vehicle(self) -> dict[str, str]:
+        d = self.dashboard_metrics
+        return {
+            "registration": d.get("vehicle_registration", ""),
+            "status": d.get("vehicle_status", ""),
+            "next_reference": d.get("next_trip_reference", ""),
+            "next_route": d.get("next_trip_route", ""),
+            "next_date": self._friendly_date(d.get("next_trip_date", "")),
+            "active_reference": d.get("active_trip_reference", ""),
+            "active_route": d.get("active_trip_route", ""),
+        }
+
+    @staticmethod
+    def _friendly_date(value: str) -> str:
+        if not value:
+            return ""
+        try:
+            day = datetime.fromisoformat(value).date()
+        except ValueError:
+            return value
+        today = datetime.now(NAIROBI).date()
+        delta = (day - today).days
+        if delta == 0:
+            return "Today"
+        if delta == 1:
+            return "Tomorrow"
+        if delta == -1:
+            return "Yesterday"
+        return day.strftime("%a %-d %b")
 
     @rx.event
     def load_dashboard_metrics(self):

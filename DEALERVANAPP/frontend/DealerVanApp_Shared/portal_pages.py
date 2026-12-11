@@ -116,26 +116,40 @@ ROLE_LABELS = {
 }
 
 
-DASHBOARD_SHORTCUTS = {
+QUICK_ACTIONS = {
     "ADMINISTRATOR": [
-        ("Manage users", "/admin/users", "users"),
-        ("SIM inventory", "/admin/lines", "card-sim"),
-        ("Fleet", "/admin/vehicles", "truck"),
-        ("Trips", "/admin/trips", "route"),
+        ("Approve accounts", "Review new sign-ups", "/admin/approvals", "user-round-check"),
+        ("Schedule a trip", "Assign a driver and vehicle", "/admin/trips", "route"),
+        ("Import SIM batch", "Add lines to stock", "/admin/batches", "package-plus"),
+        ("Add a vehicle", "Register a fleet vehicle", "/admin/vehicles", "truck"),
+        ("Record an expense", "Fuel, airtime and more", "/admin/expenses", "receipt"),
+        ("Send a notification", "Message your team", "/admin/notifications", "send"),
     ],
     "BRAND_AMBASSADOR": [
-        ("My SIM lines", "/ambassador/lines", "card-sim"),
-        ("Register a SIM", "/ambassador/register-sim", "scan-line"),
-        ("Field activities", "/ambassador/activities", "clipboard-list"),
-        ("Notifications", "/ambassador/notifications", "bell"),
+        ("Register a SIM", "Scan and register a line", "/ambassador/register-sim", "scan-line"),
+        ("Log field activity", "Visits and distributions", "/ambassador/activities", "clipboard-pen"),
+        ("My SIM lines", "Everything allocated to you", "/ambassador/lines", "card-sim"),
+        ("Daily summary", "Today's totals", "/ambassador/summary", "calendar-days"),
     ],
     "DRIVER": [
-        ("Assigned trips", "/driver/trips", "route"),
-        ("Assigned vehicle", "/driver/vehicle", "truck"),
-        ("My incidents", "/driver/incidents", "triangle-alert"),
-        ("Notifications", "/driver/notifications", "bell"),
+        ("My trips", "Start, update or complete", "/driver/trips", "route"),
+        ("Report an incident", "Breakdowns, accidents, damage", "/driver/incidents", "triangle-alert"),
+        ("My vehicle", "Details and service status", "/driver/vehicle", "truck"),
     ],
 }
+
+DASHBOARD_PAGE_BY_ROLE = {
+    "ADMINISTRATOR": "admin-dashboard",
+    "BRAND_AMBASSADOR": "ambassador-dashboard",
+    "DRIVER": "driver-dashboard",
+}
+
+RECORDS_TITLES = {
+    "ADMINISTRATOR": ("Recent incidents", "The latest incidents reported by drivers.", "/admin/incidents"),
+    "BRAND_AMBASSADOR": ("Recent SIM lines", "The latest lines allocated to you.", "/ambassador/lines"),
+    "DRIVER": ("Recent trips", "Your latest assigned trips.", "/driver/trips"),
+}
+
 
 def _navigation(role: str, active_key: str) -> rx.Component:
     groups = []
@@ -392,65 +406,281 @@ def _topbar(role: str) -> rx.Component:
     )
 
 
-def _stat_card(card: rx.Var) -> rx.Component:
-    return rx.link(
-        rx.hstack(
-            rx.text(card["label"], class_name="stat-label"),
-            rx.spacer(),
-            rx.box(rx.icon(card["icon"], size=20), class_name="stat-icon"),
-            align="start",
-            class_name="stat-card-top",
-        ),
-        rx.text(card["value"], class_name="stat-value"),
-        rx.hstack(
-            rx.text(card["note"], class_name="stat-note"),
-            rx.spacer(),
-            rx.icon("arrow-up-right", size=16, class_name="stat-arrow"),
-            align="end",
-        ),
-        href=card["href"],
-        class_name="stat-card stat-tone-" + card["tone"].to(str),
-    )
-
-
 def _dashboard_header(role: str) -> rx.Component:
     subtitles = {
-        "ADMINISTRATOR": "Here's what's happening across your organisation right now.",
-        "BRAND_AMBASSADOR": "Here's an overview of your SIM lines and field work.",
-        "DRIVER": "Here's an overview of your trips and incidents.",
+        "ADMINISTRATOR": "Here's where things stand across the organisation.",
+        "BRAND_AMBASSADOR": "Here's where your SIM lines and field work stand.",
+        "DRIVER": "Here's your vehicle and trips for today.",
     }
     return rx.hstack(
         rx.vstack(
+            rx.text(PortalState.today_label, class_name="dash-date"),
             rx.heading(
                 PortalState.greeting_period,
                 ", ",
                 PortalState.first_name,
                 as_="h1",
-                class_name="page-title welcome-title",
+                class_name="dash-greeting",
             ),
-            rx.text(subtitles[role], class_name="page-description"),
+            rx.text(subtitles[role], class_name="dash-subtitle"),
             spacing="1",
             align="start",
         ),
         rx.spacer(),
         rx.hstack(
             rx.cond(
-                PortalState.dashboard_updated_at != "",
-                rx.text("Updated ", PortalState.dashboard_updated_at, " EAT", class_name="updated-label"),
+                PortalState.dashboard_error != "",
+                rx.text(rx.icon("circle-alert", size=14), "Couldn't refresh", class_name="dash-stale", title=PortalState.dashboard_error),
+                rx.cond(
+                    PortalState.dashboard_updated_at != "",
+                    rx.text("Updated ", PortalState.dashboard_updated_at, class_name="dash-updated"),
+                ),
             ),
             rx.button(
-                rx.icon("refresh-cw", size=16, class_name=rx.cond(PortalState.dashboard_loading, "spin", "")),
-                "Refresh",
-                on_click=PortalState.load_dashboard_metrics,
+                rx.icon("refresh-cw", size=15, class_name=rx.cond(PortalState.dashboard_loading, "spin", "")),
+                on_click=PortalState.load_page(DASHBOARD_PAGE_BY_ROLE[role], 1),
                 is_disabled=PortalState.dashboard_loading,
-                class_name="secondary-button",
+                class_name="icon-button icon-button-sm",
+                aria_label="Refresh dashboard",
+                title="Refresh",
             ),
-            spacing="3",
+            spacing="2",
             align="center",
         ),
         align="end",
-        class_name="welcome-header",
+        class_name="dash-header",
     )
+
+
+def _attention_row(item: rx.Var) -> rx.Component:
+    return rx.hstack(
+        rx.box(rx.icon(item["icon"], size=18), class_name="attn-icon attn-" + item["tone"].to(str)),
+        rx.vstack(
+            rx.text(item["title"], class_name="attn-title"),
+            rx.text(item["detail"], class_name="attn-detail"),
+            spacing="0",
+            align="start",
+            class_name="attn-text",
+        ),
+        rx.link(
+            item["action"],
+            rx.icon("chevron-right", size=16),
+            href=item["href"],
+            class_name="attn-action",
+        ),
+        align="center",
+        class_name="attn-row",
+    )
+
+
+def _attention_panel() -> rx.Component:
+    return rx.box(
+        rx.hstack(
+            rx.text("Needs your attention", class_name="panel-title"),
+            rx.cond(
+                PortalState.attention_items.length() > 0,
+                rx.text(PortalState.attention_items.length(), class_name="panel-count"),
+            ),
+            align="center",
+            spacing="2",
+            class_name="panel-head",
+        ),
+        rx.cond(
+            PortalState.dashboard_ready,
+            rx.cond(
+                PortalState.attention_items.length() > 0,
+                rx.box(rx.foreach(PortalState.attention_items, _attention_row), class_name="attn-list"),
+                rx.hstack(
+                    rx.box(rx.icon("check", size=18), class_name="attn-icon attn-good"),
+                    rx.vstack(
+                        rx.text("You're all caught up", class_name="attn-title"),
+                        rx.text("Nothing needs action right now.", class_name="attn-detail"),
+                        spacing="0",
+                        align="start",
+                    ),
+                    align="center",
+                    class_name="attn-row attn-clear",
+                ),
+            ),
+            rx.box(rx.box(class_name="loading-line"), rx.box(class_name="loading-line short"), class_name="attn-list"),
+        ),
+        class_name="panel panel-attention",
+    )
+
+
+def _quick_actions(role: str) -> rx.Component:
+    return rx.box(
+        rx.text("Quick actions", class_name="panel-title panel-head"),
+        rx.box(
+            *[
+                rx.link(
+                    rx.box(rx.icon(icon, size=17), class_name="qa-icon"),
+                    rx.vstack(
+                        rx.text(label, class_name="qa-label"),
+                        rx.text(hint, class_name="qa-hint"),
+                        spacing="0",
+                        align="start",
+                    ),
+                    href=route,
+                    class_name="qa-item",
+                )
+                for label, hint, route, icon in QUICK_ACTIONS[role]
+            ],
+            class_name="qa-list",
+        ),
+        class_name="panel panel-actions",
+    )
+
+
+def _kpi_cell(kpi: rx.Var) -> rx.Component:
+    return rx.link(
+        rx.text(kpi["label"], class_name="kpi-label"),
+        rx.text(kpi["value"], class_name="kpi-value"),
+        rx.text(kpi["detail"], class_name="kpi-detail"),
+        href=kpi["href"],
+        class_name="kpi-cell",
+    )
+
+
+def _kpi_strip(count: int) -> rx.Component:
+    return rx.box(
+        rx.cond(
+            PortalState.dashboard_ready,
+            rx.foreach(PortalState.kpis, _kpi_cell),
+            rx.fragment(*[rx.box(rx.box(class_name="loading-line"), class_name="kpi-cell") for _ in range(count)]),
+        ),
+        class_name=f"panel kpi-strip kpi-strip-{count}",
+    )
+
+
+def _segment(seg: rx.Var) -> rx.Component:
+    return rx.cond(
+        seg["show"] == "true",
+        rx.box(
+            class_name="seg seg-" + seg["tone"].to(str),
+            style={"width": seg["width"]},
+            title=seg["label"],
+            aria_label=seg["label"],
+            role="img",
+            tab_index=0,
+        ),
+    )
+
+
+def _segment_row(seg: rx.Var) -> rx.Component:
+    return rx.hstack(
+        rx.box(class_name="seg-swatch seg-" + seg["tone"].to(str)),
+        rx.text(seg["name"], class_name="seg-name"),
+        rx.spacer(),
+        rx.text(seg["value"], class_name="seg-value"),
+        rx.text(seg["share"], class_name="seg-share"),
+        align="center",
+        class_name="seg-row",
+    )
+
+
+def _breakdown_panel(title: str, unit: str, total, segments, href: str, link_label: str) -> rx.Component:
+    return rx.box(
+        rx.hstack(
+            rx.text(title, class_name="panel-title"),
+            rx.spacer(),
+            rx.link(link_label, rx.icon("chevron-right", size=15), href=href, class_name="panel-link"),
+            align="center",
+            class_name="panel-head",
+        ),
+        rx.hstack(
+            rx.text(total, class_name="breakdown-total"),
+            rx.text(unit, class_name="breakdown-unit"),
+            align="baseline",
+            spacing="2",
+        ),
+        rx.box(rx.foreach(segments, _segment), class_name="seg-bar"),
+        rx.box(rx.foreach(segments, _segment_row), class_name="seg-rows"),
+        class_name="panel panel-breakdown",
+    )
+
+
+def _driver_today_panel() -> rx.Component:
+    v = PortalState.driver_vehicle
+    return rx.box(
+        rx.text("Today", class_name="panel-title panel-head"),
+        rx.box(
+            rx.box(
+                rx.text("Your vehicle", class_name="kpi-label"),
+                rx.cond(
+                    v["registration"] != "",
+                    rx.fragment(
+                        rx.text(v["registration"], class_name="today-plate"),
+                        rx.text(v["status"], class_name="kpi-detail"),
+                    ),
+                    rx.fragment(
+                        rx.text("Not assigned", class_name="today-empty"),
+                        rx.text("Ask an administrator to assign a vehicle.", class_name="kpi-detail"),
+                    ),
+                ),
+                class_name="today-cell",
+            ),
+            rx.box(
+                rx.cond(
+                    v["active_reference"] != "",
+                    rx.fragment(
+                        rx.text("On the road", class_name="kpi-label"),
+                        rx.text(v["active_route"], class_name="today-route"),
+                        rx.text("Trip ", v["active_reference"], class_name="kpi-detail"),
+                        rx.link("Update trip", rx.icon("chevron-right", size=15), href="/driver/trips", class_name="panel-link"),
+                    ),
+                    rx.cond(
+                        v["next_reference"] != "",
+                        rx.fragment(
+                            rx.text("Next trip · ", v["next_date"], class_name="kpi-label"),
+                            rx.text(v["next_route"], class_name="today-route"),
+                            rx.text("Trip ", v["next_reference"], class_name="kpi-detail"),
+                            rx.link("Open trip", rx.icon("chevron-right", size=15), href="/driver/trips", class_name="panel-link"),
+                        ),
+                        rx.fragment(
+                            rx.text("Next trip", class_name="kpi-label"),
+                            rx.text("No trips scheduled", class_name="today-empty"),
+                            rx.text("New trips will appear here when assigned.", class_name="kpi-detail"),
+                        ),
+                    ),
+                ),
+                class_name="today-cell",
+            ),
+            class_name="today-grid",
+        ),
+        class_name="panel panel-today",
+    )
+
+
+def _dashboard_content(role: str) -> list[rx.Component]:
+    if role == "ADMINISTRATOR":
+        return [
+            rx.box(_attention_panel(), _quick_actions(role), class_name="dash-row dash-row-main"),
+            _kpi_strip(4),
+            rx.box(
+                _breakdown_panel(
+                    "SIM lines", "lines", PortalState.sim_total, PortalState.sim_segments, "/admin/lines", "Inventory"
+                ),
+                _breakdown_panel(
+                    "Fleet", "active vehicles", PortalState.fleet_total, PortalState.fleet_segments, "/admin/vehicles", "Vehicles"
+                ),
+                class_name="dash-row dash-row-halves",
+            ),
+        ]
+    if role == "BRAND_AMBASSADOR":
+        return [
+            rx.box(_attention_panel(), _quick_actions(role), class_name="dash-row dash-row-main"),
+            _kpi_strip(3),
+            _breakdown_panel(
+                "My SIM lines", "lines allocated to you", PortalState.sim_total, PortalState.sim_segments,
+                "/ambassador/lines", "All lines",
+            ),
+        ]
+    return [
+        rx.box(_driver_today_panel(), _quick_actions(role), class_name="dash-row dash-row-main"),
+        _attention_panel(),
+        _kpi_strip(3),
+    ]
 
 
 def _settings_row(label: str, value) -> rx.Component:
@@ -562,31 +792,6 @@ def _settings_page(role: str) -> rx.Component:
         spacing="4",
         align="stretch",
         class_name="settings-page",
-    )
-
-
-def _dashboard_shortcuts(role: str) -> rx.Component:
-    return rx.box(
-        rx.vstack(
-            rx.text("Quick access", class_name="section-title"),
-            rx.text("Go directly to your frequently used workflows.", class_name="section-subtitle"),
-            rx.box(
-                *[
-                    rx.link(
-                        rx.icon(icon, size=17),
-                        rx.text(label),
-                        rx.icon("arrow-up-right", size=15, class_name="shortcut-arrow"),
-                        href=route,
-                        class_name="dashboard-shortcut",
-                    )
-                    for label, route, icon in DASHBOARD_SHORTCUTS[role]
-                ],
-                class_name="dashboard-shortcuts",
-            ),
-            align="stretch",
-            spacing="2",
-        ),
-        class_name="content-panel dashboard-quick-access",
     )
 
 
@@ -1291,57 +1496,19 @@ def _page_body(page_key: str) -> rx.Component:
     ):
         content = [notification_management_page(page_key)]
     elif dashboard:
+        records_title, records_subtitle, records_href = RECORDS_TITLES[spec["role"]]
         content = [
-            rx.vstack(
-                rx.hstack(
-                    rx.text("At a glance", class_name="dashboard-section-title"),
-                    rx.spacer(),
-                    rx.cond(
-                        PortalState.dashboard_error != "",
-                        rx.text(rx.icon("circle-alert", size=14), PortalState.dashboard_error, class_name="dashboard-error"),
-                    ),
-                    align="center",
-                ),
-                rx.cond(
-                    PortalState.dashboard_cards.length() > 0,
-                    rx.box(
-                        rx.foreach(PortalState.dashboard_cards, _stat_card),
-                        class_name=f"stats-grid stats-grid-{spec['role'].lower()}",
-                    ),
-                    rx.cond(
-                        PortalState.dashboard_error != "",
-                        rx.box(
-                            rx.icon("circle-alert", size=18),
-                            rx.text(PortalState.dashboard_error, class_name="state-text"),
-                            class_name="state-panel state-error",
-                        ),
-                        rx.box(
-                            *[rx.box(class_name="stat-card stat-skeleton") for _ in range(4)],
-                            class_name=f"stats-grid stats-grid-{spec['role'].lower()}",
-                        ),
-                    ),
-                ),
-                spacing="3",
-                align="stretch",
-            ),
-            _dashboard_shortcuts(spec["role"]),
+            *_dashboard_content(spec["role"]),
             rx.box(
                 rx.hstack(
                     rx.vstack(
-                        rx.text("Operational records", class_name="section-title"),
-                        rx.text("Live data returned for your account.", class_name="section-subtitle"),
+                        rx.text(records_title, class_name="panel-title"),
+                        rx.text(records_subtitle, class_name="section-subtitle"),
                         spacing="1",
                         align="start",
                     ),
                     rx.spacer(),
-                    *export_links,
-                    rx.button(
-                        rx.icon("refresh-cw", size=16),
-                        "Refresh",
-                        on_click=PortalState.load_page(page_key, 1),
-                        is_disabled=PortalState.loading,
-                        class_name="secondary-button",
-                    ),
+                    rx.link("View all", rx.icon("chevron-right", size=15), href=records_href, class_name="panel-link"),
                     align="center",
                     class_name="section-heading",
                 ),
