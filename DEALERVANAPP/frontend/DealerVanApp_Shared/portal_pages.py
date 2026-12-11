@@ -8,7 +8,7 @@ from .notification_pages import notification_management_page
 from .operations_pages import operations_page
 from .organisation_pages import organisation_management_page
 from .password_pages import password_change_page
-from .portal_state import API_BASE, PAGE_SPECS, PortalState
+from .portal_state import API_BASE, DASHBOARD_PAGES, PAGE_SPECS, ROLE_PREFIX, PortalState
 from .report_pages import reporting_page
 
 ADMIN_NAV = [
@@ -53,7 +53,13 @@ ADMIN_NAV = [
             ("Audit log", "/admin/audit", "admin-audit", "history"),
         ],
     ),
-    ("Account", [("Change password", "/admin/password", "admin-password", "key-round")]),
+    (
+        "Account",
+        [
+            ("Settings", "/admin/settings", "admin-settings", "settings"),
+            ("Change password", "/admin/password", "admin-password", "key-round"),
+        ],
+    ),
 ]
 
 AMBASSADOR_NAV = [
@@ -68,7 +74,13 @@ AMBASSADOR_NAV = [
             ("Notifications", "/ambassador/notifications", "ambassador-notifications", "bell"),
         ],
     ),
-    ("Account", [("Change password", "/ambassador/password", "ambassador-password", "key-round")]),
+    (
+        "Account",
+        [
+            ("Settings", "/ambassador/settings", "ambassador-settings", "settings"),
+            ("Change password", "/ambassador/password", "ambassador-password", "key-round"),
+        ],
+    ),
 ]
 
 DRIVER_NAV = [
@@ -82,7 +94,13 @@ DRIVER_NAV = [
             ("Notifications", "/driver/notifications", "driver-notifications", "bell"),
         ],
     ),
-    ("Account", [("Change password", "/driver/password", "driver-password", "key-round")]),
+    (
+        "Account",
+        [
+            ("Settings", "/driver/settings", "driver-settings", "settings"),
+            ("Change password", "/driver/password", "driver-password", "key-round"),
+        ],
+    ),
 ]
 
 ROLE_NAV = {
@@ -185,6 +203,165 @@ def _sidebar(role: str, active_key: str) -> rx.Component:
     )
 
 
+def _notification_item(item: rx.Var) -> rx.Component:
+    unread = item["is_read"] == "false"
+    return rx.box(
+        rx.box(class_name=rx.cond(unread, "notif-dot", "notif-dot is-read")),
+        rx.vstack(
+            rx.text(item["title"], class_name="notif-title"),
+            rx.text(item["body"], class_name="notif-body"),
+            rx.text(item["when"], class_name="notif-time"),
+            spacing="1",
+            align="start",
+            class_name="notif-text",
+        ),
+        rx.cond(
+            unread,
+            rx.button(
+                rx.icon("check", size=15),
+                on_click=PortalState.mark_notification_read(item["id"]),
+                class_name="notif-read-button",
+                aria_label="Mark as read",
+                title="Mark as read",
+            ),
+        ),
+        class_name=rx.cond(unread, "notif-item is-unread", "notif-item"),
+    )
+
+
+def _notification_bell(role: str) -> rx.Component:
+    notifications_route = f"{ROLE_PREFIX[role]}/notifications"
+    return rx.popover.root(
+        rx.popover.trigger(
+            rx.button(
+                rx.icon("bell", size=19),
+                rx.cond(
+                    PortalState.notifications_unread > 0,
+                    rx.box(
+                        rx.cond(PortalState.notifications_unread > 99, "99+", PortalState.notifications_unread),
+                        class_name="notif-badge",
+                    ),
+                ),
+                class_name="icon-button notif-trigger",
+                aria_label="Notifications",
+            ),
+        ),
+        rx.popover.content(
+            rx.hstack(
+                rx.vstack(
+                    rx.text("Notifications", class_name="menu-title"),
+                    rx.text(
+                        rx.cond(
+                            PortalState.notifications_unread > 0,
+                            rx.text.span(PortalState.notifications_unread, " unread"),
+                            "You're all caught up",
+                        ),
+                        class_name="menu-subtitle",
+                    ),
+                    spacing="0",
+                    align="start",
+                ),
+                rx.spacer(),
+                rx.cond(
+                    PortalState.notifications_unread > 0,
+                    rx.button(
+                        "Mark all as read",
+                        on_click=PortalState.mark_all_notifications_read,
+                        class_name="text-button",
+                    ),
+                ),
+                align="center",
+                class_name="notif-header",
+            ),
+            rx.cond(
+                PortalState.notifications_error != "",
+                rx.text(PortalState.notifications_error, class_name="notif-error"),
+            ),
+            rx.cond(
+                PortalState.notifications.length() > 0,
+                rx.box(rx.foreach(PortalState.notifications, _notification_item), class_name="notif-list"),
+                rx.box(
+                    rx.icon("bell-off", size=22),
+                    rx.text("No notifications yet", class_name="notif-empty-text"),
+                    class_name="notif-empty",
+                ),
+            ),
+            rx.link(
+                "View all notifications",
+                rx.icon("arrow-right", size=15),
+                href=notifications_route,
+                class_name="notif-footer-link",
+            ),
+            class_name="notif-popover",
+            side="bottom",
+            align="end",
+            side_offset=8,
+        ),
+    )
+
+
+def _profile_menu(role: str) -> rx.Component:
+    prefix = ROLE_PREFIX[role]
+    return rx.dropdown_menu.root(
+        rx.dropdown_menu.trigger(
+            rx.button(
+                rx.box(PortalState.user_initials, class_name="user-avatar"),
+                rx.vstack(
+                    rx.text(PortalState.user_full_name, class_name="user-name"),
+                    rx.text(ROLE_LABELS[role], class_name="user-role"),
+                    spacing="0",
+                    align="start",
+                    class_name="user-meta",
+                ),
+                rx.icon("chevron-down", size=16, class_name="profile-chevron"),
+                class_name="profile-trigger",
+                aria_label="Open profile menu",
+            ),
+        ),
+        rx.dropdown_menu.content(
+            rx.box(
+                rx.box(PortalState.user_initials, class_name="user-avatar user-avatar-large"),
+                rx.vstack(
+                    rx.text(PortalState.user_full_name, class_name="menu-title"),
+                    rx.text(PortalState.user_phone, class_name="menu-subtitle"),
+                    rx.text(ROLE_LABELS[role], class_name="menu-role-chip"),
+                    spacing="1",
+                    align="start",
+                ),
+                class_name="profile-menu-header",
+            ),
+            rx.dropdown_menu.separator(),
+            rx.dropdown_menu.item(
+                rx.hstack(rx.icon("settings", size=16), rx.text("Settings"), spacing="2", align="center"),
+                on_select=rx.redirect(f"{prefix}/settings"),
+                class_name="profile-menu-item",
+            ),
+            rx.dropdown_menu.item(
+                rx.hstack(rx.icon("key-round", size=16), rx.text("Change password"), spacing="2", align="center"),
+                on_select=rx.redirect(f"{prefix}/password"),
+                class_name="profile-menu-item",
+            ),
+            rx.dropdown_menu.item(
+                rx.hstack(rx.icon("bell", size=16), rx.text("Notifications"), spacing="2", align="center"),
+                on_select=rx.redirect(f"{prefix}/notifications"),
+                class_name="profile-menu-item",
+            ),
+            rx.dropdown_menu.separator(),
+            rx.dropdown_menu.item(
+                rx.hstack(rx.icon("log-out", size=16), rx.text("Sign out"), spacing="2", align="center"),
+                on_select=PortalState.logout,
+                disabled=PortalState.loading,
+                color="red",
+                class_name="profile-menu-item profile-menu-signout",
+            ),
+            class_name="profile-menu",
+            side="bottom",
+            align="end",
+            side_offset=8,
+        ),
+    )
+
+
 def _topbar(role: str) -> rx.Component:
     return rx.hstack(
         rx.button(
@@ -201,36 +378,190 @@ def _topbar(role: str) -> rx.Component:
         ),
         rx.spacer(),
         rx.hstack(
-            rx.box(rx.icon("user-round", size=17), class_name="user-avatar"),
-            rx.vstack(
-                rx.text(PortalState.user_full_name, class_name="user-name"),
-                rx.text(ROLE_LABELS[role], class_name="user-role"),
-                spacing="0",
-                align="start",
-                class_name="user-meta",
-            ),
-            rx.button(
-                rx.icon("log-out", size=17),
-                "Sign out",
-                on_click=PortalState.logout,
-                is_disabled=PortalState.loading,
-                class_name="signout-button",
-            ),
+            _notification_bell(role),
+            rx.box(class_name="topbar-divider"),
+            _profile_menu(role),
             spacing="3",
             align="center",
             class_name="topbar-actions",
         ),
+        # Refresh notifications (and dashboard figures) every minute.
+        rx.moment(interval=60000, on_change=PortalState.poll_live_data, display="none"),
         class_name="app-topbar",
         align="center",
     )
 
 
-def _stat_card(stat: rx.Var) -> rx.Component:
-    return rx.box(
-        rx.text(stat[0], class_name="stat-label"),
-        rx.text(stat[1], class_name="stat-value"),
-        rx.text(stat[2], class_name="stat-note"),
-        class_name="stat-card",
+def _stat_card(card: rx.Var) -> rx.Component:
+    return rx.link(
+        rx.hstack(
+            rx.text(card["label"], class_name="stat-label"),
+            rx.spacer(),
+            rx.box(rx.icon(card["icon"], size=20), class_name="stat-icon"),
+            align="start",
+            class_name="stat-card-top",
+        ),
+        rx.text(card["value"], class_name="stat-value"),
+        rx.hstack(
+            rx.text(card["note"], class_name="stat-note"),
+            rx.spacer(),
+            rx.icon("arrow-up-right", size=16, class_name="stat-arrow"),
+            align="end",
+        ),
+        href=card["href"],
+        class_name="stat-card stat-tone-" + card["tone"].to(str),
+    )
+
+
+def _dashboard_header(role: str) -> rx.Component:
+    subtitles = {
+        "ADMINISTRATOR": "Here's what's happening across your organisation right now.",
+        "BRAND_AMBASSADOR": "Here's an overview of your SIM lines and field work.",
+        "DRIVER": "Here's an overview of your trips and incidents.",
+    }
+    return rx.hstack(
+        rx.vstack(
+            rx.heading(
+                PortalState.greeting_period,
+                ", ",
+                PortalState.first_name,
+                as_="h1",
+                class_name="page-title welcome-title",
+            ),
+            rx.text(subtitles[role], class_name="page-description"),
+            spacing="1",
+            align="start",
+        ),
+        rx.spacer(),
+        rx.hstack(
+            rx.cond(
+                PortalState.dashboard_updated_at != "",
+                rx.text("Updated ", PortalState.dashboard_updated_at, " EAT", class_name="updated-label"),
+            ),
+            rx.button(
+                rx.icon("refresh-cw", size=16, class_name=rx.cond(PortalState.dashboard_loading, "spin", "")),
+                "Refresh",
+                on_click=PortalState.load_dashboard_metrics,
+                is_disabled=PortalState.dashboard_loading,
+                class_name="secondary-button",
+            ),
+            spacing="3",
+            align="center",
+        ),
+        align="end",
+        class_name="welcome-header",
+    )
+
+
+def _settings_row(label: str, value) -> rx.Component:
+    return rx.hstack(
+        rx.text(label, class_name="settings-label"),
+        rx.text(value, class_name="settings-value"),
+        align="center",
+        class_name="settings-row",
+    )
+
+
+def _settings_page(role: str) -> rx.Component:
+    prefix = ROLE_PREFIX[role]
+    return rx.vstack(
+        rx.box(
+            rx.hstack(
+                rx.box(PortalState.user_initials, class_name="user-avatar user-avatar-xl"),
+                rx.vstack(
+                    rx.text(PortalState.user_full_name, class_name="settings-name"),
+                    rx.text(ROLE_LABELS[role], class_name="menu-role-chip"),
+                    spacing="2",
+                    align="start",
+                ),
+                spacing="4",
+                align="center",
+            ),
+            class_name="content-panel settings-panel",
+        ),
+        rx.box(
+            rx.text("Profile", class_name="section-title"),
+            rx.text(
+                "Your name and phone number are managed by an Administrator. Contact one to change them.",
+                class_name="section-subtitle",
+            ),
+            rx.box(
+                _settings_row("Full name", PortalState.user_full_name),
+                _settings_row("Phone number", PortalState.user_phone),
+                _settings_row("Role", ROLE_LABELS[role]),
+                _settings_row("Account status", PortalState.user_status),
+                class_name="settings-list",
+            ),
+            class_name="content-panel settings-panel",
+        ),
+        rx.box(
+            rx.text("Security", class_name="section-title"),
+            rx.text("Keep your account safe with a strong, unique password.", class_name="section-subtitle"),
+            rx.hstack(
+                rx.vstack(
+                    rx.text("Password", class_name="settings-label"),
+                    rx.text(
+                        "Use at least 12 characters." if role == "ADMINISTRATOR" else "Use at least 8 characters.",
+                        class_name="settings-hint",
+                    ),
+                    spacing="1",
+                    align="start",
+                ),
+                rx.spacer(),
+                rx.link(
+                    rx.button(rx.icon("key-round", size=16), "Change password", class_name="secondary-button"),
+                    href=f"{prefix}/password",
+                ),
+                align="center",
+                class_name="settings-row",
+            ),
+            class_name="content-panel settings-panel",
+        ),
+        rx.box(
+            rx.text("Notifications", class_name="section-title"),
+            rx.text("In-app notifications appear under the bell at the top of every page.", class_name="section-subtitle"),
+            rx.hstack(
+                rx.vstack(
+                    rx.text("Unread notifications", class_name="settings-label"),
+                    rx.text(PortalState.notifications_unread, " waiting", class_name="settings-hint"),
+                    spacing="1",
+                    align="start",
+                ),
+                rx.spacer(),
+                rx.cond(
+                    PortalState.notifications_unread > 0,
+                    rx.button("Mark all as read", on_click=PortalState.mark_all_notifications_read, class_name="secondary-button"),
+                ),
+                rx.link(
+                    rx.button(rx.icon("bell", size=16), "Open notifications", class_name="secondary-button"),
+                    href=f"{prefix}/notifications",
+                ),
+                align="center",
+                class_name="settings-row",
+            ),
+            class_name="content-panel settings-panel",
+        ),
+        rx.box(
+            rx.text("Session", class_name="section-title"),
+            rx.text("Sign out of DealerVanApp on this device.", class_name="section-subtitle"),
+            rx.hstack(
+                rx.text("Signed in as ", PortalState.user_phone, class_name="settings-hint"),
+                rx.spacer(),
+                rx.button(
+                    rx.icon("log-out", size=16),
+                    "Sign out",
+                    on_click=PortalState.logout,
+                    is_disabled=PortalState.loading,
+                    class_name="danger-button",
+                ),
+                align="center",
+                class_name="settings-row",
+            ),
+            class_name="content-panel settings-panel",
+        ),
+        spacing="4",
+        align="stretch",
+        class_name="settings-page",
     )
 
 
@@ -879,6 +1210,19 @@ def _page_body(page_key: str) -> rx.Component:
             spacing="5",
             class_name="page-content",
         )
+    if page_key.endswith("-settings"):
+        return rx.vstack(
+            rx.vstack(
+                rx.text(spec["description"], class_name="page-description"),
+                align="start",
+                spacing="1",
+                class_name="page-heading",
+            ),
+            _settings_page(spec["role"]),
+            align="stretch",
+            spacing="5",
+            class_name="page-content",
+        )
     if page_key.endswith("-password"):
         return rx.vstack(
             rx.vstack(
@@ -948,36 +1292,33 @@ def _page_body(page_key: str) -> rx.Component:
         content = [notification_management_page(page_key)]
     elif dashboard:
         content = [
-            rx.box(
-                rx.hstack(
-                    rx.box(rx.icon("user-round", size=18), class_name="profile-icon"),
-                    rx.vstack(
-                        rx.text(PortalState.user_full_name, class_name="profile-name"),
-                        rx.text(PortalState.user_phone, class_name="profile-phone"),
-                        spacing="1",
-                        align="start",
-                    ),
-                    rx.spacer(),
-                    rx.text("ACCOUNT", class_name="profile-status-label"),
-                    rx.text(PortalState.user_status, class_name="profile-status"),
-                    spacing="3",
-                    align="center",
-                    class_name="profile-strip-content",
-                ),
-                class_name="profile-strip",
-            ),
             rx.vstack(
-                rx.text("At a glance", class_name="dashboard-section-title"),
-                rx.cond(
-                    PortalState.loading,
-                    rx.box(
-                        rx.spinner(size="2"),
-                        rx.text("Loading your overview?", class_name="state-text"),
-                        class_name="state-panel dashboard-loading",
+                rx.hstack(
+                    rx.text("At a glance", class_name="dashboard-section-title"),
+                    rx.spacer(),
+                    rx.cond(
+                        PortalState.dashboard_error != "",
+                        rx.text(rx.icon("circle-alert", size=14), PortalState.dashboard_error, class_name="dashboard-error"),
                     ),
-                    rx.grid(
-                        rx.foreach(PortalState.stats, _stat_card),
-                        class_name="stats-grid",
+                    align="center",
+                ),
+                rx.cond(
+                    PortalState.dashboard_cards.length() > 0,
+                    rx.box(
+                        rx.foreach(PortalState.dashboard_cards, _stat_card),
+                        class_name=f"stats-grid stats-grid-{spec['role'].lower()}",
+                    ),
+                    rx.cond(
+                        PortalState.dashboard_error != "",
+                        rx.box(
+                            rx.icon("circle-alert", size=18),
+                            rx.text(PortalState.dashboard_error, class_name="state-text"),
+                            class_name="state-panel state-error",
+                        ),
+                        rx.box(
+                            *[rx.box(class_name="stat-card stat-skeleton") for _ in range(4)],
+                            class_name=f"stats-grid stats-grid-{spec['role'].lower()}",
+                        ),
                     ),
                 ),
                 spacing="3",
@@ -1078,13 +1419,16 @@ def _page_body(page_key: str) -> rx.Component:
             )
         )
 
-    body = rx.vstack(
+    heading = [] if dashboard else [
         rx.vstack(
             rx.text(spec["description"], class_name="page-description"),
             align="start",
             spacing="1",
             class_name="page-heading",
-        ),
+        )
+    ]
+    body = rx.vstack(
+        *heading,
         *content,
         align="stretch",
         spacing="5",
@@ -1101,7 +1445,7 @@ def portal_page(page_key: str) -> rx.Component:
         rx.box(
             _topbar(role),
             rx.box(
-                rx.heading(spec["title"], class_name="page-title"),
+                _dashboard_header(role) if page_key in DASHBOARD_PAGES else rx.heading(spec["title"], class_name="page-title"),
                 _page_body(page_key),
                 class_name="main-content",
             ),

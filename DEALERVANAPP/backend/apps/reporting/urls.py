@@ -35,6 +35,7 @@ from apps.organisation.models import (
     BrandAmbassadorAssignment,
     DriverAssignment,
 )
+from apps.reporting.dashboard import DashboardView
 from apps.reporting.models import FieldActivity
 from apps.trips.models import Trip
 
@@ -815,4 +816,7 @@ class ReportView(APIView):
         )
 
 
-urlpatterns = [path("", ReportView.as_view())]
+urlpatterns = [
+    path("", ReportView.as_view()),
+    path("dashboard/", DashboardView.as_view()),
+]
