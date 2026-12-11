@@ -192,25 +192,27 @@ REST_FRAMEWORK = {
 
 # CSRF and Session Cookie Settings
 
-CSRF_COOKIE_SECURE = env.bool(
+SECURE_COOKIES = env.bool(
     "DJANGO_SECURE_COOKIES",
     default=True,
 )
 
+# Browsers reject SameSite=None cookies that are not Secure, which silently
+# breaks login/logout over plain HTTP. Cross-site cookies (None) are only used
+# with Secure cookies; otherwise Lax, which still covers a frontend and API on
+# the same site (e.g. localhost:3000 -> localhost:8000).
+COOKIE_SAMESITE = env(
+    "DJANGO_COOKIE_SAMESITE",
+    default="None" if SECURE_COOKIES else "Lax",
+)
+
+CSRF_COOKIE_SECURE = SECURE_COOKIES
 CSRF_COOKIE_HTTPONLY = True
+CSRF_COOKIE_SAMESITE = COOKIE_SAMESITE
 
-# Allow CSRF cookies on cross-origin frontend requests.
-CSRF_COOKIE_SAMESITE = "None"
-
-SESSION_COOKIE_SECURE = env.bool(
-    "DJANGO_SECURE_COOKIES",
-    default=True,
-)
-
+SESSION_COOKIE_SECURE = SECURE_COOKIES
 SESSION_COOKIE_HTTPONLY = True
-
-# Allow session cookies on cross-origin frontend requests.
-SESSION_COOKIE_SAMESITE = "None"
+SESSION_COOKIE_SAMESITE = COOKIE_SAMESITE
 
 SESSION_COOKIE_AGE = env.int(
     "SESSION_COOKIE_AGE",

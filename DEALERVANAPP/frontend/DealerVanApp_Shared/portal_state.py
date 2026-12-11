@@ -544,6 +544,33 @@ class PortalState(rx.State):
     admin_user_profile_success: str = ""
     admin_password_reset_error: str = ""
     admin_create_role: str = "DRIVER"
+    # Sign-in/registration/sign-out progress and messages. Kept separate from
+    # page-data `loading`/`error_message` so slow dashboard requests never show
+    # "Signing in…" or page errors on the sign-in form.
+    auth_busy: bool = False
+    login_error: str = ""
+    # Incremented on sign-out. Page-data scripts echo the value they started
+    # with, and results from an older session are ignored.
+    session_epoch: int = 0
+
+    def _with_epoch(self, script: str) -> str:
+        """Wrap a call_script body so its JSON result carries the current session epoch."""
+        return f"""
+        (async () => {{
+            const raw = await {script.strip()};
+            try {{
+                const data = JSON.parse(raw);
+                data.session_epoch = {self.session_epoch};
+                return JSON.stringify(data);
+            }} catch (error) {{
+                return raw;
+            }}
+        }})()
+        """
+
+    def _is_stale(self, data: dict) -> bool:
+        epoch = data.get("session_epoch")
+        return epoch is not None and epoch != self.session_epoch
 
     @rx.var
     def filtered_rows(self) -> list[list[str]]:
@@ -562,8 +589,9 @@ class PortalState(rx.State):
 
     @rx.event
     def check_root(self):
-        self.loading = True
-        self.error_message = ""
+        # A silent background check: it must not put the sign-in button into
+        # its "Signing in…" state.
+        self.auth_busy = False
         script = f"""
         (async () => {{
             try {{
@@ -587,12 +615,11 @@ class PortalState(rx.State):
 
     @rx.event
     def handle_root_check(self, result: str):
-        self.loading = False
         self.auth_checked = True
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
-            self.error_message = "The authentication response could not be read."
+            self.login_error = "The authentication response could not be read."
             return
 
         if data.get("status") == "authenticated":
@@ -604,12 +631,12 @@ class PortalState(rx.State):
         elif data.get("status") == "anonymous":
             self._clear_user()
         elif data.get("status") == "error":
-            self.error_message = data.get("message", "The session could not be checked.")
+            self.login_error = data.get("message", "The session could not be checked.")
 
     @rx.event
     def login(self):
-        self.loading = True
-        self.error_message = ""
+        self.auth_busy = True
+        self.login_error = ""
         self.success_message = ""
         script = f"""
         (async () => {{
@@ -628,9 +655,14 @@ class PortalState(rx.State):
                     headers: {{ 'Content-Type': 'application/json', 'X-CSRFToken': csrf.csrfToken }},
                     body: JSON.stringify({{ phone: phoneInput.value.trim(), password: passwordInput.value }})
                 }});
-                const data = await response.json();
+                let data = {{}};
+                try {{ data = await response.json(); }} catch (error) {{ data = {{}}; }}
                 if (!response.ok) {{
-                    const detail = data.detail || (data.non_field_errors && data.non_field_errors[0]) || 'Login failed (HTTP ' + response.status + ').';
+                    // Django may nest errors, e.g. {{detail: {{detail: '...'}}}}; show the first readable message.
+                    const messages = [data.detail, data.non_field_errors, data]
+                        .flatMap((value) => value && typeof value === 'object' ? Object.values(value).flat(Infinity) : [value])
+                        .filter((value) => typeof value === 'string' && value.trim());
+                    const detail = messages[0] || 'Login failed (HTTP ' + response.status + ').';
                     return JSON.stringify({{ status: 'error', message: detail }});
                 }}
                 return JSON.stringify({{
@@ -653,7 +685,7 @@ class PortalState(rx.State):
     @rx.event
     def toggle_registration(self):
         self.registration_mode = not self.registration_mode
-        self.error_message = ""
+        self.login_error = ""
         self.success_message = ""
 
     @rx.event
@@ -662,8 +694,8 @@ class PortalState(rx.State):
 
     @rx.event
     def register(self):
-        self.loading = True
-        self.error_message = ""
+        self.auth_busy = True
+        self.login_error = ""
         self.success_message = ""
         script = f"""
         (async () => {{
@@ -723,65 +755,91 @@ class PortalState(rx.State):
 
     @rx.event
     def handle_registration_result(self, result: str):
-        self.loading = False
+        self.auth_busy = False
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
-            self.error_message = "The registration response could not be read."
+            self.login_error = "The registration response could not be read."
             return
         if data.get("status") != "registered":
-            self.error_message = data.get("message", "Registration failed.")
+            self.login_error = data.get("message", "Registration failed.")
             return
         self.registration_mode = False
-        self.error_message = ""
+        self.login_error = ""
         self.success_message = (
             "Registration submitted. An Administrator must approve your account before you can sign in."
         )
 
     @rx.event
     def handle_login_result(self, result: str):
-        self.loading = False
+        self.auth_busy = False
         self.auth_checked = True
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
-            self.error_message = "The login response could not be read."
+            self.login_error = "The login response could not be read."
             return
 
         if data.get("status") != "authenticated":
-            self.error_message = data.get("message", "Login failed.")
+            message = data.get("message")
+            self.login_error = message if isinstance(message, str) and message else "Login failed."
             return
         if data.get("account_status") != "ACTIVE":
-            self.error_message = "This account is not active."
+            self.login_error = "This account is not active."
             return
         role = data.get("role", "")
         if role not in ROLE_HOME:
-            self.error_message = "This account does not have a supported application role."
+            self.login_error = "This account does not have a supported application role."
             return
 
         self._set_user(data)
+        self.login_error = ""
         self.error_message = ""
         self.success_message = ""
         return rx.redirect(ROLE_HOME[role])
 
     @rx.event
     def logout(self):
-        self.loading = True
+        if self.auth_busy:
+            return
+        self.auth_busy = True
+        # Retire the current session generation now, so page-data requests that
+        # are still in flight cannot write errors or user data after sign-out.
+        self.session_epoch += 1
         script = f"""
         (async () => {{
+            const options = {{ credentials: 'include' }};
+            let logoutStatus = 0;
             try {{
-                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
-                if (!csrfResponse.ok) return JSON.stringify({{ status: 'error', message: 'Could not obtain a CSRF token.' }});
-                const csrf = await csrfResponse.json();
-                const response = await fetch({json.dumps(LOGOUT_URL)}, {{
-                    method: 'POST',
-                    credentials: 'include',
-                    headers: {{ 'X-CSRFToken': csrf.csrfToken }}
-                }});
-                if (!response.ok) return JSON.stringify({{ status: 'error', message: 'Logout failed (HTTP ' + response.status + ').' }});
+                let token = '';
+                try {{
+                    const csrfResponse = await fetch({json.dumps(CSRF_URL)}, options);
+                    if (csrfResponse.ok) token = (await csrfResponse.json()).csrfToken || '';
+                }} catch (error) {{ /* fall through to the session check */ }}
+                try {{
+                    const response = await fetch({json.dumps(LOGOUT_URL)}, {{
+                        ...options,
+                        method: 'POST',
+                        headers: token ? {{ 'X-CSRFToken': token }} : {{}}
+                    }});
+                    logoutStatus = response.status;
+                }} catch (error) {{ /* fall through to the session check */ }}
+                // Trust the session itself, not the logout reply: a 404/403 from the
+                // logout call is fine as long as the session is no longer active.
+                const me = await fetch({json.dumps(ME_URL)}, options);
+                if (me.ok) {{
+                    return JSON.stringify({{
+                        status: 'still_authenticated',
+                        message: 'Sign-out did not complete' +
+                            (logoutStatus ? ' (HTTP ' + logoutStatus + ')' : '') + '. Please try again.'
+                    }});
+                }}
                 return JSON.stringify({{ status: 'logged_out' }});
             }} catch (error) {{
-                return JSON.stringify({{ status: 'error', message: 'Could not reach the Django API. Check the backend and CORS configuration.' }});
+                return JSON.stringify({{
+                    status: 'unreachable',
+                    message: 'Signed out on this device, but the server could not be reached to confirm it.'
+                }});
             }}
         }})()
         """
@@ -789,17 +847,22 @@ class PortalState(rx.State):
 
     @rx.event
     def handle_logout_result(self, result: str):
-        self.loading = False
+        self.auth_busy = False
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
-            self.error_message = "The logout response could not be read."
-            return
-        if data.get("status") != "logged_out":
-            self.error_message = data.get("message", "Logout failed.")
-            return
+            data = {"status": "logged_out"}
+        status = data.get("status")
+        if status == "still_authenticated":
+            return rx.toast.error(data.get("message", "Sign-out did not complete. Please try again."))
+
         self._clear_user()
+        self.loading = False
+        self.error_message = ""
+        self.success_message = ""
+        self.registration_mode = False
         self.auth_checked = True
+        self.login_error = data.get("message", "") if status == "unreachable" else ""
         return rx.redirect("/")
 
     @rx.event
@@ -834,7 +897,7 @@ class PortalState(rx.State):
             }}
         }})()
         """
-        return rx.call_script(script, callback=PortalState.handle_portal_session)
+        return rx.call_script(self._with_epoch(script), callback=PortalState.handle_portal_session)
 
     @rx.event
     def handle_portal_session(self, result: str):
@@ -844,6 +907,8 @@ class PortalState(rx.State):
         except json.JSONDecodeError:
             self._clear_user()
             self.auth_error = "The session response could not be read."
+            return
+        if self._is_stale(data):
             return
         if data.get("status") == "error":
             self._clear_user()
@@ -991,7 +1056,7 @@ class PortalState(rx.State):
             }}
         }})()
         """
-        return rx.call_script(script, callback=PortalState.handle_page_result)
+        return rx.call_script(self._with_epoch(script), callback=PortalState.handle_page_result)
 
     @rx.event
     def load_admin_user_directory(self, page_key: str, page_number: int = 1):
@@ -1099,16 +1164,20 @@ class PortalState(rx.State):
             }}
         }})()
         """
-        return rx.call_script(script, callback=PortalState.handle_admin_user_directory_result)
+        return rx.call_script(self._with_epoch(script), callback=PortalState.handle_admin_user_directory_result)
 
     @rx.event
     def handle_admin_user_directory_result(self, result: str):
-        self.admin_user_loading = False
-        self.loading = False
-        self.auth_checked = True
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
+            data = None
+        if data is not None and self._is_stale(data):
+            return
+        self.admin_user_loading = False
+        self.loading = False
+        self.auth_checked = True
+        if data is None:
             self.admin_user_error = "The user directory response could not be read."
             return
 
@@ -1548,11 +1617,15 @@ class PortalState(rx.State):
 
     @rx.event
     def handle_page_result(self, result: str):
-        self.loading = False
-        self.auth_checked = True
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
+            data = None
+        if data is not None and self._is_stale(data):
+            return
+        self.loading = False
+        self.auth_checked = True
+        if data is None:
             self.error_message = "The API response could not be read."
             return
 
