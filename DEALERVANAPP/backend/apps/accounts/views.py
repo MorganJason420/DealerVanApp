@@ -1,5 +1,3 @@
-from apps.audit.models import AuditEvent
-from apps.organisation.models import BrandAmbassadorAssignment, DriverAssignment
 from common.permissions import IsActiveUser, IsAdministrator
 from django.contrib.auth import login, logout, update_session_auth_hash
 from django.core.cache import cache
@@ -16,6 +14,9 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from apps.audit.models import AuditEvent
+from apps.organisation.models import BrandAmbassadorAssignment, DriverAssignment
 
 from .models import User, normalize_phone
 from .serializers import (

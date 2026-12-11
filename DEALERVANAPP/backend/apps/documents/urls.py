@@ -2,7 +2,6 @@ import hashlib
 from pathlib import Path
 
 import magic
-from apps.audit.models import AuditEvent
 from common.permissions import IsActiveUser, IsAdministrator
 from common.validators import validate_document
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -16,6 +15,8 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.reverse import reverse
 from rest_framework.routers import DefaultRouter
+
+from apps.audit.models import AuditEvent
 
 from .models import Document, DocumentVersion
 

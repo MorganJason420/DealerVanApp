@@ -8,7 +8,7 @@ For more information on Django settings, see:
 https://docs.djangoproject.com/en/5.2/topics/settings/
 """
 
-import os
+import sys
 from pathlib import Path
 
 import environ
@@ -21,6 +21,13 @@ env = environ.Env(
 )
 environ.Env.read_env(BASE_DIR / ".env")
 
+# Detect test runs (pytest or `manage.py test`) at import time so tests use an
+# in-memory SQLite database instead of the PostgreSQL server.
+TESTING = env.bool(
+    "TESTING",
+    default="pytest" in sys.modules or (len(sys.argv) > 1 and sys.argv[1] == "test"),
+)
+
 
 # Security settings
 
@@ -30,6 +37,11 @@ SECRET_KEY = env(
 )
 
 DEBUG = env("DEBUG")
+
+if SECRET_KEY == "unsafe-development-only-change-me" and not (DEBUG or TESTING):
+    from django.core.exceptions import ImproperlyConfigured
+
+    raise ImproperlyConfigured("Set DJANGO_SECRET_KEY before running with DEBUG=False.")
 
 ALLOWED_HOSTS = env.list(
     "ALLOWED_HOSTS",
@@ -105,7 +117,7 @@ DATABASES = {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": ":memory:",
         }
-        if env.bool("TESTING", default="PYTEST_CURRENT_TEST" in os.environ)
+        if TESTING
         else {
             "ENGINE": "django.db.backends.postgresql",
             "NAME": env("POSTGRES_DB", default="dealervan"),

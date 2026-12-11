@@ -1,12 +1,13 @@
 import tempfile
 from pathlib import Path
 
-from apps.accounts.models import User
-from apps.audit.models import AuditEvent
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
+
+from apps.accounts.models import User
+from apps.audit.models import AuditEvent
 
 from .models import Document, DocumentVersion
 

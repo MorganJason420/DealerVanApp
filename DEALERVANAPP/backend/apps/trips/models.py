@@ -1,6 +1,7 @@
-from apps.fleet.models import Vehicle
 from django.conf import settings
 from django.db import models
+
+from apps.fleet.models import Vehicle
 
 
 class Trip(models.Model):

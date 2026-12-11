@@ -1,11 +1,12 @@
+from django.db.models import Q
+from rest_framework import serializers
+
 from apps.accounts.models import User
 from apps.fleet.models import (
     Vehicle,
     VehicleDriverAssignment,
     VehicleOutletAssignment,
 )
-from django.db.models import Q
-from rest_framework import serializers
 
 from .models import (
     BrandAmbassadorAssignment,

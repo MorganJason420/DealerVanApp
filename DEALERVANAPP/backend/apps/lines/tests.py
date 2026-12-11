@@ -1,5 +1,6 @@
-from apps.accounts.models import User
 from rest_framework.test import APIClient, APITestCase
+
+from apps.accounts.models import User
 
 from .models import Line, LineAllocation, LineBatch, LineRegistration
 

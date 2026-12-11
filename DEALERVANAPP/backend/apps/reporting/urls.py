@@ -1,7 +1,24 @@
 import csv
 from datetime import datetime
+from decimal import Decimal
 from io import BytesIO, StringIO
 from xml.sax.saxutils import escape
+
+from common.permissions import IsAdministrator
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Sum
+from django.http import HttpResponse
+from django.urls import path
+from django.utils import timezone
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import landscape, letter
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import inch
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
+from rest_framework import serializers
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.accounts.models import User
 from apps.expenses.models import Expense
@@ -20,21 +37,6 @@ from apps.organisation.models import (
 )
 from apps.reporting.models import FieldActivity
 from apps.trips.models import Trip
-from common.permissions import IsAdministrator
-from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Sum
-from django.http import HttpResponse
-from django.urls import path
-from django.utils import timezone
-from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import landscape, letter
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.lib.units import inch
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
-from rest_framework import serializers
-from rest_framework.response import Response
-from rest_framework.views import APIView
 
 REPORT_FIELDS = {
     "users": ["id", "full_name", "phone", "role", "status", "created_at"],
@@ -171,6 +173,11 @@ class ReportRequestSerializer(serializers.Serializer):
                 {field: "This filter is not supported for the selected report view." for field in sorted(unsupported)}
             )
         return attrs
+
+
+def _money(value):
+    """Format an aggregated amount with two decimals on every database backend."""
+    return f"{Decimal(value or 0):.2f}"
 
 
 def _apply_date_range(queryset, field, params, datetime_field=False):
@@ -654,12 +661,12 @@ def _summary_rows(report):
         return list(Trip.objects.values("status").annotate(count=Count("id")).order_by("status"))
     if report == "expenses":
         rows = Expense.objects.filter(is_void=False).values("category").annotate(total=Sum("amount"))
-        return [{"category": row["category"], "total": str(row["total"])} for row in rows.order_by("category")]
+        return [{"category": row["category"], "total": _money(row["total"])} for row in rows.order_by("category")]
     if report == "fleet":
         return list(Vehicle.objects.values("status").annotate(count=Count("id")).order_by("status"))
     if report == "maintenance":
         return [
-            {"record_type": row["record_type"], "count": row["count"], "cost": str(row["cost"])}
+            {"record_type": row["record_type"], "count": row["count"], "cost": _money(row["cost"])}
             for row in MaintenanceRecord.objects.values("record_type")
             .annotate(count=Count("id"), cost=Sum("cost"))
             .order_by("record_type")

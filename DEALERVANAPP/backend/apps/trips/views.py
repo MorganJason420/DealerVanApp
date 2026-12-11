@@ -1,5 +1,14 @@
 from types import SimpleNamespace
 
+from common.permissions import IsActiveUser, IsAdministrator
+from django.db import transaction
+from django.db.models import Max, Q
+from django.utils import timezone
+from rest_framework import serializers, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
+
 from apps.accounts.models import User
 from apps.audit.models import AuditEvent
 from apps.fleet.models import (
@@ -11,14 +20,6 @@ from apps.fleet.models import (
     VehicleStatusHistory,
 )
 from apps.organisation.models import DriverAssignment, Outlet
-from common.permissions import IsActiveUser, IsAdministrator
-from django.db import transaction
-from django.db.models import Max, Q
-from django.utils import timezone
-from rest_framework import serializers, viewsets
-from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
-from rest_framework.response import Response
 
 from .models import Trip, TripStatusHistory, TripStop
 

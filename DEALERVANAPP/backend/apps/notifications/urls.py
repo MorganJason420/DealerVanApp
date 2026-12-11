@@ -1,5 +1,3 @@
-from apps.accounts.models import User
-from apps.audit.models import AuditEvent
 from common.permissions import IsActiveUser, IsAdministrator
 from django.db import transaction
 from django.utils import timezone
@@ -7,6 +5,9 @@ from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.routers import DefaultRouter
+
+from apps.accounts.models import User
+from apps.audit.models import AuditEvent
 
 from .models import Notification, NotificationDelivery
 from .services import create_notification

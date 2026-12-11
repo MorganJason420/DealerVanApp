@@ -2,18 +2,6 @@ import hashlib
 from pathlib import PurePath
 
 import magic
-from apps.audit.models import AuditEvent
-from apps.documents.models import Document
-from apps.fleet.models import (
-    ComplianceRecord,
-    IncidentHistory,
-    MaintenanceRecord,
-    Vehicle,
-    VehicleDriverAssignment,
-    VehicleIncident,
-    VehicleOutletAssignment,
-    VehicleStatusHistory,
-)
 from common.permissions import IsActiveUser, IsAdministrator
 from common.validators import validate_document
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -27,6 +15,19 @@ from rest_framework.exceptions import NotFound
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.routers import DefaultRouter
+
+from apps.audit.models import AuditEvent
+from apps.documents.models import Document
+from apps.fleet.models import (
+    ComplianceRecord,
+    IncidentHistory,
+    MaintenanceRecord,
+    Vehicle,
+    VehicleDriverAssignment,
+    VehicleIncident,
+    VehicleOutletAssignment,
+    VehicleStatusHistory,
+)
 
 
 class IsDriverOrAdministrator(IsActiveUser):
