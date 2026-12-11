@@ -126,7 +126,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "vehicles",
-        "note": "Vehicle records are live. Vehicle/outlet and vehicle/driver assignment endpoints are not exposed.",
+        "note": "Assign vehicles to outlets and drivers from the Organisation page.",
     },
     "admin-maintenance": {
         "route": "/admin/maintenance",
@@ -140,7 +140,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "maintenance",
-        "note": "Records are live. This frontend does not yet include maintenance entry or editing forms.",
+        "note": "Maintenance entries are kept as a permanent history and cannot be edited once saved.",
     },
     "admin-compliance": {
         "route": "/admin/compliance",
@@ -154,7 +154,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "compliance",
-        "note": "Records are live. Expiry alerts and compliance entry forms are not exposed by the current API.",
+        "note": "Records expiring within 30 days are highlighted. A vehicle with expired insurance or inspection cannot start new trips.",
     },
     "admin-trips": {
         "route": "/admin/trips",
@@ -168,7 +168,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "trips",
-        "note": "Trip records are live. Trip-stop management and administrative intervention history are not exposed.",
+        "note": "Select a trip to see its stops and full status history. Interventions require a reason and are recorded in the history.",
     },
     "admin-incidents": {
         "route": "/admin/incidents",
@@ -182,7 +182,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "incidents",
-        "note": "Incident records are live. Administrative response and status-transition actions are not exposed.",
+        "note": "Each status change records the action taken and is kept in the incident's history.",
     },
     "admin-expenses": {
         "route": "/admin/expenses",
@@ -196,7 +196,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "expenses",
-        "note": "Expense records are live and administrator-only. Entry and void/replace forms are not implemented.",
+        "note": "Expenses cannot be deleted. To correct one, void it and record a replacement; both stay in the history.",
     },
     "admin-documents": {
         "route": "/admin/documents",
@@ -444,7 +444,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "trips",
-        "note": "Trip start, complete, and abort actions exist in the backend but are not yet wired into this frontend.",
+        "note": "Start a trip with the current odometer reading and complete it when you return. Aborting a trip requires a reason.",
     },
     "driver-incidents": {
         "route": "/driver/incidents",
@@ -458,7 +458,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "incidents",
-        "note": "The API scopes incident records to the reporting account. Incident creation is not wired into this frontend.",
+        "note": "You can see the incidents you have reported. Report a new incident from this page.",
     },
     "driver-vehicle": {
         "route": "/driver/vehicle",

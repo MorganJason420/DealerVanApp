@@ -4,10 +4,14 @@ An integrated field-operations management platform for administering Brand Ambas
 ## Frontend API URL
 
 The Reflex frontend reads `DEALERVAN_API_URL` when it is built. If unset, API requests
-use the current origin, which is suitable when the frontend and Django API share a
-reverse-proxied origin. For local development, set the variable before starting or
-exporting Reflex, for example in PowerShell:
+go to `http://localhost:8000`, which suits local development with Django's default
+`runserver`. Set the variable before starting or exporting Reflex for any other
+environment, including production, for example:
+
+```bash
+export DEALERVAN_API_URL="https://api.example.com"
+```
 
 ```powershell
-$env:DEALERVAN_API_URL = "http://localhost:8000"
+$env:DEALERVAN_API_URL = "https://api.example.com"
 ```
