@@ -1,10 +1,13 @@
 import json
 import os
+import time
 
 import reflex as rx
 
 API_BASE = os.environ.get("DEALERVAN_API_URL", "http://localhost:8000").rstrip("/")
 ME_URL = f"{API_BASE}/api/v1/accounts/me/"
+# How long a confirmed session is trusted before it is checked again.
+SESSION_RECHECK_SECONDS = 60
 CSRF_URL = f"{API_BASE}/api/v1/accounts/csrf-token/"
 LOGIN_URL = f"{API_BASE}/api/v1/accounts/login/"
 LOGOUT_URL = f"{API_BASE}/api/v1/accounts/logout/"
@@ -498,11 +501,72 @@ PAGE_SPECS = {
 }
 
 
+def _feature_loader(page_key: str, page_number: int = 1):
+    """Return the event that loads a page handled by a feature state, or None."""
+    if page_key.startswith("admin-report-"):
+        from .report_state import ReportingState
+
+        return ReportingState.load_report(page_key)
+    if page_key in (
+        "admin-vehicles",
+        "admin-maintenance",
+        "admin-compliance",
+        "driver-vehicle",
+    ):
+        from .fleet_state import FleetState
+
+        return FleetState.load_page(page_key, page_number)
+    if page_key in (
+        "admin-lines",
+        "admin-batches",
+        "ambassador-lines",
+        "ambassador-registration",
+    ):
+        from .line_state import LineState
+
+        return LineState.load_page(page_key, page_number)
+    if page_key in ("admin-counties", "admin-organisation"):
+        from .organisation_state import OrganisationState
+
+        return OrganisationState.load_page(page_key)
+    if page_key in (
+        "admin-trips",
+        "admin-incidents",
+        "driver-trips",
+        "driver-incidents",
+    ):
+        from .operations_state import OperationsState
+
+        return OperationsState.load_page(page_key, page_number)
+    if page_key == "admin-expenses":
+        from .expense_state import ExpenseState
+
+        return ExpenseState.load_page(page_number)
+    if page_key == "admin-documents":
+        from .document_state import DocumentState
+
+        return DocumentState.load_page(page_number)
+    if page_key in (
+        "admin-notifications",
+        "ambassador-notifications",
+        "driver-notifications",
+    ):
+        from .notification_state import NotificationState
+
+        return NotificationState.load_page(page_key, page_number)
+    if page_key in ("admin-users", "admin-approvals"):
+        return PortalState.load_admin_user_directory(page_key, page_number)
+    return None
+
+
 class PortalState(rx.State):
     authenticated: bool = False
     auth_checked: bool = False
     auth_error: str = ""
     requested_page_key: str = ""
+    preloaded_page_key: str = ""
+    # When the API last confirmed this session (server-side only).
+    _session_confirmed_at: float = 0.0
     user_id: int = 0
     user_full_name: str = ""
     user_phone: str = ""
@@ -868,8 +932,33 @@ class PortalState(rx.State):
     @rx.event
     def check_portal_session(self, page_key: str):
         self.requested_page_key = page_key
-        self.auth_checked = False
         self.auth_error = ""
+        # Once signed in, show the page straight away and start loading its
+        # data. The session is re-checked afterwards, at most once a minute;
+        # if it has ended, the page asks the user to sign in again.
+        known_session = (
+            self.auth_checked
+            and self.authenticated
+            and self.user_role == PAGE_SPECS[page_key]["role"]
+        )
+        self.preloaded_page_key = page_key if known_session else ""
+        if known_session:
+            events = [self._page_loader(page_key)]
+            if time.monotonic() - self._session_confirmed_at > SESSION_RECHECK_SECONDS:
+                events.append(PortalState.recheck_session)
+            return events
+        self.auth_checked = False
+        return self._session_check()
+
+    def _page_loader(self, page_key: str):
+        loader = _feature_loader(page_key)
+        return loader if loader is not None else PortalState.load_page(page_key)
+
+    @rx.event
+    def recheck_session(self):
+        return self._session_check()
+
+    def _session_check(self):
         script = f"""
         (async () => {{
             try {{
@@ -918,64 +1007,16 @@ class PortalState(rx.State):
             self._clear_user()
             return
         self._set_user(data)
+        if self.preloaded_page_key == self.requested_page_key:
+            return
         if self.user_role == PAGE_SPECS[self.requested_page_key]["role"]:
             return PortalState.load_page(self.requested_page_key)
 
     @rx.event
     def load_page(self, page_key: str, page_number: int = 1):
-        if page_key.startswith("admin-report-"):
-            from .report_state import ReportingState
-
-            return ReportingState.load_report(page_key)
-        if page_key in (
-            "admin-vehicles",
-            "admin-maintenance",
-            "admin-compliance",
-            "driver-vehicle",
-        ):
-            from .fleet_state import FleetState
-
-            return FleetState.load_page(page_key, page_number)
-        if page_key in (
-            "admin-lines",
-            "admin-batches",
-            "ambassador-lines",
-            "ambassador-registration",
-        ):
-            from .line_state import LineState
-
-            return LineState.load_page(page_key, page_number)
-        if page_key in ("admin-counties", "admin-organisation"):
-            from .organisation_state import OrganisationState
-
-            return OrganisationState.load_page(page_key)
-        if page_key in (
-            "admin-trips",
-            "admin-incidents",
-            "driver-trips",
-            "driver-incidents",
-        ):
-            from .operations_state import OperationsState
-
-            return OperationsState.load_page(page_key, page_number)
-        if page_key == "admin-expenses":
-            from .expense_state import ExpenseState
-
-            return ExpenseState.load_page(page_number)
-        if page_key == "admin-documents":
-            from .document_state import DocumentState
-
-            return DocumentState.load_page(page_number)
-        if page_key in (
-            "admin-notifications",
-            "ambassador-notifications",
-            "driver-notifications",
-        ):
-            from .notification_state import NotificationState
-
-            return NotificationState.load_page(page_key, page_number)
-        if page_key in ("admin-users", "admin-approvals"):
-            return PortalState.load_admin_user_directory(page_key, page_number)
+        loader = _feature_loader(page_key, page_number)
+        if loader is not None:
+            return loader
 
         spec = PAGE_SPECS[page_key]
         self.page_key = page_key
@@ -1003,6 +1044,46 @@ class PortalState(rx.State):
             const resourceSpecs = {json.dumps(resources)};
             const apiBase = {json.dumps(API_BASE)};
             try {{
+                // Start loading the data while the session is checked.
+                let resolveUser;
+                const userReady = new Promise((resolve) => {{ resolveUser = resolve; }});
+                const dataPromise = (async () => {{
+                    const format = (value) => {{
+                        if (value === null || value === undefined || value === '') return '—';
+                        if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+                        if (typeof value === 'object') return value.id !== undefined ? String(value.id) : '—';
+                        return String(value);
+                    }};
+                    const entries = await Promise.all(Object.entries(resourceSpecs).map(async ([name, resource]) => {{
+                        try {{
+                            const response = await fetch(apiBase + resource.path, {{ credentials: 'include' }});
+                            let body = {{}};
+                            try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
+                            if (!response.ok) {{
+                                return [name, {{ error: body.detail || ('Request failed (HTTP ' + response.status + ').') }}];
+                            }}
+                            const sourceRows = Array.isArray(body) ? body : (Array.isArray(body.results) ? body.results : []);
+                            return [name, {{
+                                rows: sourceRows.map((row) => resource.fields.map((field) => format(row[field]))),
+                                count: Number(body.count !== undefined ? body.count : sourceRows.length),
+                                has_next: Boolean(body.next)
+                            }}];
+                        }} catch (error) {{
+                            return [name, {{ error: 'Could not reach this API endpoint.' }}];
+                        }}
+                    }}));
+                    const user = await userReady;
+                    return JSON.stringify({{
+                        status: 'ok',
+                        id: user.id,
+                        full_name: user.full_name || '',
+                        phone: user.phone || '',
+                        role: user.role || '',
+                        account_status: user.status || '',
+                        resources: Object.fromEntries(entries)
+                    }});
+                }})();
+                dataPromise.catch(() => {{}});
                 const meResponse = await fetch(apiBase + '/api/v1/accounts/me/', {{ credentials: 'include' }});
                 if (!meResponse.ok) return JSON.stringify({{ status: 'anonymous' }});
                 const user = await meResponse.json();
@@ -1017,40 +1098,8 @@ class PortalState(rx.State):
                         account_status: user.status || ''
                     }});
                 }}
-
-                const format = (value) => {{
-                    if (value === null || value === undefined || value === '') return '—';
-                    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-                    if (typeof value === 'object') return value.id !== undefined ? String(value.id) : '—';
-                    return String(value);
-                }};
-                const entries = await Promise.all(Object.entries(resourceSpecs).map(async ([name, resource]) => {{
-                    try {{
-                        const response = await fetch(apiBase + resource.path, {{ credentials: 'include' }});
-                        let body = {{}};
-                        try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
-                        if (!response.ok) {{
-                            return [name, {{ error: body.detail || ('Request failed (HTTP ' + response.status + ').') }}];
-                        }}
-                        const sourceRows = Array.isArray(body) ? body : (Array.isArray(body.results) ? body.results : []);
-                        return [name, {{
-                            rows: sourceRows.map((row) => resource.fields.map((field) => format(row[field]))),
-                            count: Number(body.count !== undefined ? body.count : sourceRows.length),
-                            has_next: Boolean(body.next)
-                        }}];
-                    }} catch (error) {{
-                        return [name, {{ error: 'Could not reach this API endpoint.' }}];
-                    }}
-                }}));
-                return JSON.stringify({{
-                    status: 'ok',
-                    id: user.id,
-                    full_name: user.full_name || '',
-                    phone: user.phone || '',
-                    role: user.role || '',
-                    account_status: user.status || '',
-                    resources: Object.fromEntries(entries)
-                }});
+                resolveUser(user);
+                return await dataPromise;
             }} catch (error) {{
                 return JSON.stringify({{ status: 'error', message: 'Could not reach the Django API. Check the backend and CORS configuration.' }});
             }}
@@ -1084,6 +1133,70 @@ class PortalState(rx.State):
             const role = {json.dumps(self.admin_user_role_filter)};
             const status = {json.dumps(self.admin_user_status_filter)};
             try {{
+                // Start loading the data while the session is checked.
+                let resolveUser;
+                const userReady = new Promise((resolve) => {{ resolveUser = resolve; }});
+                const dataPromise = (async () => {{
+                    const params = new URLSearchParams({{
+                        page_size: '50',
+                        page: String(pageNumber)
+                    }});
+                    if (search) params.set('search', search);
+                    if (role !== 'All roles') params.set('role', role);
+                    if (pageKey === 'admin-approvals') {{
+                        params.set('status', 'PENDING');
+                    }} else if (status !== 'All statuses') {{
+                        params.set('status', status);
+                    }}
+
+                    const response = await fetch(
+                        apiBase + '/api/v1/accounts/users/?' + params.toString(),
+                        {{ credentials: 'include' }}
+                    );
+                    let body = {{}};
+                    try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
+                    if (!response.ok) {{
+                        const detail = body.detail;
+                        const errors = detail && typeof detail === 'object' ? detail : body;
+                        const firstError = Object.values(errors).flat()[0];
+                        const fallback = 'User directory request failed (HTTP ' +
+                            response.status + ').';
+                        const message = (typeof detail === 'string' && detail) ||
+                            (firstError ? String(firstError) : fallback);
+                        return JSON.stringify({{
+                            status: 'error',
+                            message,
+                            user: {{
+                                id: user.id,
+                                full_name: user.full_name || '',
+                                phone: user.phone || '',
+                                role: user.role || '',
+                                account_status: user.status || ''
+                            }}
+                        }});
+                    }}
+                    if (!Array.isArray(body.results)) {{
+                        return JSON.stringify({{
+                            status: 'error',
+                            message: 'The user directory returned an unexpected response.'
+                        }});
+                    }}
+                    const user = await userReady;
+                    return JSON.stringify({{
+                        status: 'ok',
+                        user: {{
+                            id: user.id,
+                            full_name: user.full_name || '',
+                            phone: user.phone || '',
+                            role: user.role || '',
+                            account_status: user.status || ''
+                        }},
+                        results: body.results,
+                        count: Number(body.count || 0),
+                        has_next: Boolean(body.next)
+                    }});
+                }})();
+                dataPromise.catch(() => {{}});
                 const meResponse = await fetch(apiBase + '/api/v1/accounts/me/', {{ credentials: 'include' }});
                 if (!meResponse.ok) return JSON.stringify({{ status: 'anonymous' }});
                 const user = await meResponse.json();
@@ -1098,64 +1211,8 @@ class PortalState(rx.State):
                         account_status: user.status || ''
                     }});
                 }}
-
-                const params = new URLSearchParams({{
-                    page_size: '50',
-                    page: String(pageNumber)
-                }});
-                if (search) params.set('search', search);
-                if (role !== 'All roles') params.set('role', role);
-                if (pageKey === 'admin-approvals') {{
-                    params.set('status', 'PENDING');
-                }} else if (status !== 'All statuses') {{
-                    params.set('status', status);
-                }}
-
-                const response = await fetch(
-                    apiBase + '/api/v1/accounts/users/?' + params.toString(),
-                    {{ credentials: 'include' }}
-                );
-                let body = {{}};
-                try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
-                if (!response.ok) {{
-                    const detail = body.detail;
-                    const errors = detail && typeof detail === 'object' ? detail : body;
-                    const firstError = Object.values(errors).flat()[0];
-                    const fallback = 'User directory request failed (HTTP ' +
-                        response.status + ').';
-                    const message = (typeof detail === 'string' && detail) ||
-                        (firstError ? String(firstError) : fallback);
-                    return JSON.stringify({{
-                        status: 'error',
-                        message,
-                        user: {{
-                            id: user.id,
-                            full_name: user.full_name || '',
-                            phone: user.phone || '',
-                            role: user.role || '',
-                            account_status: user.status || ''
-                        }}
-                    }});
-                }}
-                if (!Array.isArray(body.results)) {{
-                    return JSON.stringify({{
-                        status: 'error',
-                        message: 'The user directory returned an unexpected response.'
-                    }});
-                }}
-                return JSON.stringify({{
-                    status: 'ok',
-                    user: {{
-                        id: user.id,
-                        full_name: user.full_name || '',
-                        phone: user.phone || '',
-                        role: user.role || '',
-                        account_status: user.status || ''
-                    }},
-                    results: body.results,
-                    count: Number(body.count || 0),
-                    has_next: Boolean(body.next)
-                }});
+                resolveUser(user);
+                return await dataPromise;
             }} catch (error) {{
                 return JSON.stringify({{
                     status: 'error',
@@ -1684,6 +1741,9 @@ class PortalState(rx.State):
         user_id = int(data.get("id") or 0)
         if self.user_id and self.user_id != user_id:
             self._clear_data()
+        # Only called with a user the API has just confirmed.
+        self.auth_checked = True
+        self._session_confirmed_at = time.monotonic()
         self.authenticated = True
         self.user_id = user_id
         self.user_full_name = data.get("full_name", "")
@@ -1692,6 +1752,7 @@ class PortalState(rx.State):
         self.user_status = data.get("account_status", "")
 
     def _clear_user(self):
+        self._session_confirmed_at = 0.0
         self.authenticated = False
         self.user_id = 0
         self.user_full_name = ""

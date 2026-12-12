@@ -2,7 +2,7 @@ import json
 
 import reflex as rx
 
-from .portal_state import API_BASE, CSRF_URL
+from .portal_state import API_BASE, CSRF_URL, PortalState
 
 LINES_URL = f"{API_BASE}/api/v1/lines/"
 BATCHES_URL = f"{LINES_URL}batches/"
@@ -122,6 +122,83 @@ class LineState(rx.State):
                 return body;
             }};
             try {{
+                // Start loading the data while the session is checked.
+                const dataPromise = (async () => {{
+                    let lineData = {{ results: [], count: 0, next: null }};
+                    let batchData = {{ results: [] }};
+                    let userData = {{ results: [] }};
+                    if (pageKey !== 'admin-batches') {{
+                        const params = new URLSearchParams({{
+                            page_size: '50',
+                            page: String(pageNumber)
+                        }});
+                        if (search) params.set('search', search);
+                        if (statusFilter !== 'All statuses' &&
+                            (pageKey === 'admin-lines' || pageKey === 'ambassador-lines')) {{
+                            params.set('status', statusFilter);
+                        }}
+                        if (batchFilter !== 'All batches' &&
+                            (pageKey === 'admin-lines' || pageKey === 'ambassador-lines')) {{
+                            params.set('batch', batchFilter.split(' - ')[0]);
+                        }}
+                        if (pageKey === 'ambassador-registration') params.set('status', 'ALLOCATED');
+                        lineData = await fetchJson('/api/v1/lines/?' + params.toString());
+                    }}
+                    if (pageKey === 'admin-lines' || pageKey === 'admin-batches') {{
+                        const batchParams = new URLSearchParams({{ page_size: '100' }});
+                        if (search) batchParams.set('search', search);
+                        batchData = await fetchJson('/api/v1/lines/batches/?' + batchParams.toString());
+                    }}
+                    if (pageKey === 'admin-lines') {{
+                        userData = await fetchJson(
+                            '/api/v1/accounts/users/?role=BRAND_AMBASSADOR&status=ACTIVE&page_size=100'
+                        );
+                    }}
+
+                    const batchRows = Array.isArray(batchData)
+                        ? batchData
+                        : (Array.isArray(batchData.results) ? batchData.results : []);
+                    const userRows = Array.isArray(userData)
+                        ? userData
+                        : (Array.isArray(userData.results) ? userData.results : []);
+                    const batchNames = Object.fromEntries(batchRows.map((row) => [
+                        String(row.id), row.name + ' (' + row.reference + ')'
+                    ]));
+                    const ambassadorNames = Object.fromEntries(userRows.map((row) => [
+                        String(row.id), row.full_name + ' (' + row.phone + ')'
+                    ]));
+                    const lineRows = (Array.isArray(lineData)
+                        ? lineData
+                        : (Array.isArray(lineData.results) ? lineData.results : [])).map((row) => [
+                        String(row.id),
+                        row.serial_number || '',
+                        row.status || '',
+                        batchNames[String(row.batch)] || String(row.batch || '—'),
+                        ambassadorNames[String(row.allocated_to)] || String(row.allocated_to || '—'),
+                        row.activated_at || '—',
+                        row.updated_at || ''
+                    ]);
+                    const batches = batchRows.map((row) => [
+                        String(row.id), row.name || '', row.reference || '',
+                        row.notes || '', row.created_at || ''
+                    ]);
+                    const batchOptions = batchRows.map((row) =>
+                        String(row.id) + ' - ' + row.name + ' (' + row.reference + ')'
+                    );
+                    const ambassadorOptions = userRows.map((row) =>
+                        String(row.id) + ' - ' + row.full_name + ' (' + row.phone + ')'
+                    );
+                    return JSON.stringify({{
+                        status: 'ok',
+                        lines: lineRows,
+                        batches: batches,
+                        batch_options: batchOptions,
+                        ambassador_options: ambassadorOptions,
+                        count: Number(lineData.count !== undefined ? lineData.count : lineRows.length),
+                        has_next: Boolean(lineData.next)
+                    }});
+                }})();
+                dataPromise.catch(() => {{}});
                 const meResponse = await fetch(apiBase + '/api/v1/accounts/me/', {{
                     credentials: 'include'
                 }});
@@ -129,80 +206,7 @@ class LineState(rx.State):
                 const user = await meResponse.json();
                 if (user.status !== 'ACTIVE') return JSON.stringify({{ status: 'inactive' }});
                 if (user.role !== expectedRole) return JSON.stringify({{ status: 'forbidden' }});
-
-                let lineData = {{ results: [], count: 0, next: null }};
-                let batchData = {{ results: [] }};
-                let userData = {{ results: [] }};
-                if (pageKey !== 'admin-batches') {{
-                    const params = new URLSearchParams({{
-                        page_size: '50',
-                        page: String(pageNumber)
-                    }});
-                    if (search) params.set('search', search);
-                    if (statusFilter !== 'All statuses' &&
-                        (pageKey === 'admin-lines' || pageKey === 'ambassador-lines')) {{
-                        params.set('status', statusFilter);
-                    }}
-                    if (batchFilter !== 'All batches' &&
-                        (pageKey === 'admin-lines' || pageKey === 'ambassador-lines')) {{
-                        params.set('batch', batchFilter.split(' - ')[0]);
-                    }}
-                    if (pageKey === 'ambassador-registration') params.set('status', 'ALLOCATED');
-                    lineData = await fetchJson('/api/v1/lines/?' + params.toString());
-                }}
-                if (pageKey === 'admin-lines' || pageKey === 'admin-batches') {{
-                    const batchParams = new URLSearchParams({{ page_size: '100' }});
-                    if (search) batchParams.set('search', search);
-                    batchData = await fetchJson('/api/v1/lines/batches/?' + batchParams.toString());
-                }}
-                if (pageKey === 'admin-lines') {{
-                    userData = await fetchJson(
-                        '/api/v1/accounts/users/?role=BRAND_AMBASSADOR&status=ACTIVE&page_size=100'
-                    );
-                }}
-
-                const batchRows = Array.isArray(batchData)
-                    ? batchData
-                    : (Array.isArray(batchData.results) ? batchData.results : []);
-                const userRows = Array.isArray(userData)
-                    ? userData
-                    : (Array.isArray(userData.results) ? userData.results : []);
-                const batchNames = Object.fromEntries(batchRows.map((row) => [
-                    String(row.id), row.name + ' (' + row.reference + ')'
-                ]));
-                const ambassadorNames = Object.fromEntries(userRows.map((row) => [
-                    String(row.id), row.full_name + ' (' + row.phone + ')'
-                ]));
-                const lineRows = (Array.isArray(lineData)
-                    ? lineData
-                    : (Array.isArray(lineData.results) ? lineData.results : [])).map((row) => [
-                    String(row.id),
-                    row.serial_number || '',
-                    row.status || '',
-                    batchNames[String(row.batch)] || String(row.batch || '—'),
-                    ambassadorNames[String(row.allocated_to)] || String(row.allocated_to || '—'),
-                    row.activated_at || '—',
-                    row.updated_at || ''
-                ]);
-                const batches = batchRows.map((row) => [
-                    String(row.id), row.name || '', row.reference || '',
-                    row.notes || '', row.created_at || ''
-                ]);
-                const batchOptions = batchRows.map((row) =>
-                    String(row.id) + ' - ' + row.name + ' (' + row.reference + ')'
-                );
-                const ambassadorOptions = userRows.map((row) =>
-                    String(row.id) + ' - ' + row.full_name + ' (' + row.phone + ')'
-                );
-                return JSON.stringify({{
-                    status: 'ok',
-                    lines: lineRows,
-                    batches: batches,
-                    batch_options: batchOptions,
-                    ambassador_options: ambassadorOptions,
-                    count: Number(lineData.count !== undefined ? lineData.count : lineRows.length),
-                    has_next: Boolean(lineData.next)
-                }});
+                return await dataPromise;
             }} catch (error) {{
                 return JSON.stringify({{
                     status: 'error',
@@ -224,7 +228,8 @@ class LineState(rx.State):
         status = data.get("status")
         if status in ("anonymous", "inactive"):
             self.error = "Your active account session is required."
-            return
+            # Let the portal confirm the session and show the sign-in screen.
+            return PortalState.recheck_session
         if status == "forbidden":
             self.error = "SIM management is not available for your account role."
             return

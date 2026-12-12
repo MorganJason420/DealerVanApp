@@ -1257,7 +1257,12 @@ def protected_portal_page(page_key: str) -> rx.Component:
     role = PAGE_SPECS[page_key]["role"]
     return rx.cond(
         ~PortalState.auth_checked,
-        rx.box(rx.spinner(size="3"), rx.text("Checking your session…"), class_name="full-state"),
+        rx.box(
+            rx.spinner(size="3"),
+            role="status",
+            aria_label="Loading",
+            class_name="full-state",
+        ),
         rx.cond(
             PortalState.auth_error != "",
             rx.box(
