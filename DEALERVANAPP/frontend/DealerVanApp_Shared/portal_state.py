@@ -3,6 +3,7 @@ import os
 import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 import reflex as rx
@@ -47,6 +48,117 @@ def _readable_cell(value: str) -> str:
         except ValueError:
             return value
     return value
+
+
+def _api_write_script(method: str, url: str, body: str = "null", before: str = "") -> str:
+    """JavaScript that sends a CSRF-protected request and returns {status, data|message}.
+
+    `body` is a JavaScript expression; `before` runs first and may return early.
+    """
+    return f"""
+    (async () => {{
+        try {{
+            {before}
+            const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
+            if (!csrfResponse.ok) {{
+                return JSON.stringify({{ status: 'error', message: 'Could not start a secure request. Refresh and try again.' }});
+            }}
+            const csrf = await csrfResponse.json();
+            const payload = {body};
+            const response = await fetch({json.dumps(url)}, {{
+                method: {json.dumps(method)},
+                credentials: 'include',
+                headers: {{ 'Content-Type': 'application/json', 'X-CSRFToken': csrf.csrfToken }},
+                body: payload === null ? undefined : JSON.stringify(payload)
+            }});
+            let data = {{}};
+            try {{ data = await response.json(); }} catch (error) {{ data = {{}}; }}
+            if (!response.ok) {{
+                const detail = data.detail;
+                const messages = detail && typeof detail === 'object'
+                    ? Object.values(detail).flat(Infinity)
+                    : Object.values(data).flat(Infinity).filter((item) => typeof item === 'string');
+                return JSON.stringify({{
+                    status: 'error',
+                    http: response.status,
+                    message: (typeof detail === 'string' && detail) ||
+                        (messages.length ? String(messages[0]) : 'Request failed (HTTP ' + response.status + ').')
+                }});
+            }}
+            return JSON.stringify({{ status: 'ok', data }});
+        }} catch (error) {{
+            return JSON.stringify({{ status: 'error', message: 'Could not reach the server. Check your connection and try again.' }});
+        }}
+    }})()
+    """
+
+
+USER_ROLE_LABELS = {
+    "ADMINISTRATOR": "Administrator",
+    "BRAND_AMBASSADOR": "Brand Ambassador",
+    "DRIVER": "Driver",
+}
+USER_STATUS_LABELS = {
+    "PENDING": "Pending",
+    "ACTIVE": "Active",
+    "SUSPENDED": "Suspended",
+    "DEACTIVATED": "Deactivated",
+    "REJECTED": "Rejected",
+}
+ROLE_FILTER_OPTIONS = ["All roles", *USER_ROLE_LABELS.values()]
+STATUS_FILTER_OPTIONS = ["All statuses", *USER_STATUS_LABELS.values()]
+ACCOUNT_HISTORY_LABELS = {
+    "ACCOUNT_REGISTERED": "Registered",
+    "ACCOUNT_CREATED_BY_ADMIN": "Account created",
+    "ACCOUNT_APPROVE": "Approved",
+    "ACCOUNT_REJECT": "Rejected",
+    "ACCOUNT_SUSPEND": "Suspended",
+    "ACCOUNT_REACTIVATE": "Reactivated",
+    "ACCOUNT_DEACTIVATE": "Deactivated",
+    "ACCOUNT_PASSWORD_CHANGED": "Changed their password",
+    "ACCOUNT_PASSWORD_RESET_BY_ADMIN": "Temporary password set",
+    "ACCOUNT_PASSWORD_RESET_LINK_CREATED": "Password reset link created",
+    "ACCOUNT_PASSWORD_RESET_BY_LINK": "Password reset with a link",
+    "ACCOUNT_IMPERSONATION_STARTED": "Administrator signed in as this user",
+    "ACCOUNT_IMPERSONATION_ENDED": "Administrator signed out of this user",
+}
+
+# What each account action dialog says: title, explanation, confirm label, destructive?
+USER_ACTION_COPY = {
+    "approve": ("Approve {name}?", "They can sign in straight away as a {role}.", "Approve", False),
+    "reject": ("Reject {name}?", "They won't be able to sign in. You can reactivate them later.", "Reject", True),
+    "suspend": ("Suspend {name}?", "They are signed out and can't sign in until reactivated.", "Suspend", True),
+    "deactivate": (
+        "Deactivate {name}?",
+        "Use this when someone leaves. Their records stay intact and you can reactivate them later.",
+        "Deactivate",
+        True,
+    ),
+    "reactivate": ("Reactivate {name}?", "They can sign in again as a {role}.", "Reactivate", False),
+    "impersonate": (
+        "Log in as {name}?",
+        (
+            "You'll see DealerVan exactly as this {role} does, and anything you do is done as them. "
+            "This is recorded in the audit log. Use the banner at the top to return to your account."
+        ),
+        "Log in as user",
+        False,
+    ),
+    "delete": (
+        "Delete {name}?",
+        (
+            "This permanently removes the account. Users linked to SIM lines, trips, expenses or "
+            "other records can't be deleted; deactivate them instead."
+        ),
+        "Delete user",
+        True,
+    ),
+}
+
+
+def _initials(name: str) -> str:
+    parts = [part for part in (name or "").replace("_", " ").split() if part]
+    return "".join(part[0] for part in parts[:2]).upper() or "?"
 
 
 ROLE_PREFIX = {
@@ -555,7 +667,7 @@ class PortalState(rx.State):
     error_message: str = ""
     success_message: str = ""
     registration_mode: bool = False
-    registration_role: str = "DRIVER"
+    registration_role: str = "Driver"
     page_note: str = ""
     sidebar_open: bool = False
     search_text: str = ""
@@ -574,7 +686,7 @@ class PortalState(rx.State):
     notifications: list[dict[str, str]] = rx.field(default_factory=list)
     notifications_unread: int = 0
     notifications_error: str = ""
-    admin_user_rows: list[list[str]] = rx.field(default_factory=list)
+    admin_user_rows: list[dict[str, str]] = rx.field(default_factory=list)
     admin_user_total: int = 0
     admin_user_page: int = 1
     admin_user_has_next: bool = False
@@ -588,12 +700,33 @@ class PortalState(rx.State):
     admin_current_user_id: str = ""
     admin_selected_user_id: str = ""
     admin_selected_user: dict[str, str] = rx.field(default_factory=dict)
-    admin_user_history: list[list[str]] = rx.field(default_factory=list)
+    admin_user_history: list[dict[str, str]] = rx.field(default_factory=list)
     admin_user_profile_loading: bool = False
     admin_user_profile_error: str = ""
     admin_user_profile_success: str = ""
     admin_password_reset_error: str = ""
-    admin_create_role: str = "DRIVER"
+    admin_create_role: str = "Driver"
+    impersonator_name: str = ""
+    user_profile_open: bool = False
+    create_user_open: bool = False
+    user_dialog_kind: str = ""
+    user_dialog_user_id: str = ""
+    user_dialog_user_name: str = ""
+    user_dialog_user_role: str = ""
+    user_dialog_title: str = ""
+    user_dialog_text: str = ""
+    user_dialog_confirm: str = ""
+    user_dialog_danger: bool = False
+    user_dialog_busy: bool = False
+    user_dialog_error: str = ""
+    reset_link_open: bool = False
+    reset_link_loading: bool = False
+    reset_link_error: str = ""
+    reset_link_url: str = ""
+    reset_link_name: str = ""
+    reset_link_hours: str = "24"
+    reset_link_whatsapp: str = ""
+    reset_link_sms: str = ""
 
     @rx.var
     def filtered_rows(self) -> list[list[str]]:
@@ -722,7 +855,7 @@ class PortalState(rx.State):
             try {{
                 const fullName = document.getElementById('register-name')?.value.trim();
                 const phone = document.getElementById('register-phone')?.value.trim();
-                const role = {json.dumps(self.registration_role)};
+                const role = {json.dumps(self._role_code(self.registration_role) or "DRIVER")};
                 if (!fullName || !phone || !passwordInput?.value || !confirmationInput?.value) {{
                     return JSON.stringify({{ status: 'error', message: 'Complete every registration field.' }});
                 }}
@@ -890,7 +1023,8 @@ class PortalState(rx.State):
                 return JSON.stringify({{
                     status: 'ok', id: user.id, full_name: user.full_name || '',
                     phone: user.phone || '', role: user.role || '',
-                    account_status: user.status || ''
+                    account_status: user.status || '',
+                    impersonator: user.impersonator ? (user.impersonator.full_name || 'an Administrator') : ''
                 }});
             }} catch (error) {{
                 return JSON.stringify({{
@@ -1086,13 +1220,14 @@ class PortalState(rx.State):
             const pageKey = {json.dumps(page_key)};
             const pageNumber = {json.dumps(self.admin_user_page)};
             const search = {json.dumps(self.admin_user_search.strip())};
-            const role = {json.dumps(self.admin_user_role_filter)};
-            const status = {json.dumps(self.admin_user_status_filter)};
+            const role = {json.dumps(self._role_code(self.admin_user_role_filter))};
+            const status = {json.dumps(self._status_code(self.admin_user_status_filter))};
             try {{
                 const meResponse = await fetch(apiBase + '/api/v1/accounts/me/', {{ credentials: 'include' }});
                 if (!meResponse.ok) return JSON.stringify({{ status: 'anonymous' }});
                 const user = await meResponse.json();
                 if (user.status !== 'ACTIVE') return JSON.stringify({{ status: 'inactive' }});
+                const impersonator = user.impersonator ? (user.impersonator.full_name || 'an Administrator') : '';
                 if (user.role !== 'ADMINISTRATOR') {{
                     return JSON.stringify({{
                         status: 'forbidden',
@@ -1109,10 +1244,10 @@ class PortalState(rx.State):
                     page: String(pageNumber)
                 }});
                 if (search) params.set('search', search);
-                if (role !== 'All roles') params.set('role', role);
+                if (role) params.set('role', role);
                 if (pageKey === 'admin-approvals') {{
                     params.set('status', 'PENDING');
-                }} else if (status !== 'All statuses') {{
+                }} else if (status) {{
                     params.set('status', status);
                 }}
 
@@ -1155,7 +1290,8 @@ class PortalState(rx.State):
                         full_name: user.full_name || '',
                         phone: user.phone || '',
                         role: user.role || '',
-                        account_status: user.status || ''
+                        account_status: user.status || '',
+                        impersonator
                     }},
                     results: body.results,
                     count: Number(body.count || 0),
@@ -1200,19 +1336,7 @@ class PortalState(rx.State):
 
         self._set_user(data["user"])
         self.admin_current_user_id = str(data["user"].get("id", ""))
-        self.admin_user_rows = [
-            [
-                str(user.get("id", "")),
-                user.get("full_name", ""),
-                user.get("phone", ""),
-                user.get("role", ""),
-                user.get("status", ""),
-                (user.get("organization") or {}).get("county", "—"),
-                (user.get("organization") or {}).get("outlet", "—"),
-                user.get("created_at", ""),
-            ]
-            for user in data.get("results", [])
-        ]
+        self.admin_user_rows = [self._user_row(user) for user in data.get("results", [])]
         self.admin_user_total = int(data.get("count", 0))
         self.admin_user_has_next = bool(data.get("has_next", False))
         self.admin_user_error = ""
@@ -1221,6 +1345,11 @@ class PortalState(rx.State):
     @rx.event
     def set_admin_user_search(self, value: str):
         self.admin_user_search = value
+
+    @rx.event
+    def admin_user_search_key(self, key: str):
+        if key == "Enter":
+            return PortalState.search_admin_users
 
     @rx.event
     def search_admin_users(self):
@@ -1320,29 +1449,32 @@ class PortalState(rx.State):
 
     def _set_admin_user_profile(self, profile: dict, history: list):
         organization = profile.get("organization") or {}
-        self.admin_selected_user = {
-            "id": str(profile.get("id", "")),
-            "full_name": profile.get("full_name", ""),
-            "phone": profile.get("phone", ""),
-            "role": profile.get("role", ""),
-            "status": profile.get("status", ""),
-            "county": organization.get("county", "—"),
-            "outlet": organization.get("outlet", "—"),
-            "created_at": profile.get("created_at", ""),
-            "updated_at": profile.get("updated_at", ""),
-        }
-        self.admin_selected_user_id = self.admin_selected_user["id"]
-        self.admin_user_history = [
-            [
-                event.get("action", ""),
-                (event.get("actor") or {}).get("full_name", "System"),
-                event.get("created_at", ""),
-                event.get("reason", ""),
-                event.get("previous_status") or "—",
-                event.get("new_status") or "—",
-            ]
-            for event in history
-        ]
+        row = self._user_row(profile)
+        row.update(
+            {
+                "county": organization.get("county") or "Not assigned",
+                "outlet": organization.get("outlet") or "Not assigned",
+                "created_at": _readable_cell(profile.get("created_at", "")),
+                "updated_at": _readable_cell(profile.get("updated_at", "")),
+            }
+        )
+        self.admin_selected_user = row
+        self.admin_selected_user_id = row["id"]
+        history_rows = []
+        for event in history:
+            action = event.get("action", "")
+            previous = USER_STATUS_LABELS.get(event.get("previous_status") or "", "")
+            new = USER_STATUS_LABELS.get(event.get("new_status") or "", "")
+            history_rows.append(
+                {
+                    "action": ACCOUNT_HISTORY_LABELS.get(action, _readable_cell(action)),
+                    "actor": (event.get("actor") or {}).get("full_name") or "System",
+                    "when": _readable_cell(event.get("created_at", "")),
+                    "reason": event.get("reason") or "",
+                    "change": f"{previous} → {new}" if previous and new and previous != new else "",
+                }
+            )
+        self.admin_user_history = history_rows
 
     @rx.event
     def set_admin_create_role(self, value: str):
@@ -1383,7 +1515,7 @@ class PortalState(rx.State):
                     body: JSON.stringify({{
                         full_name: fullName.value.trim(),
                         phone: phone.value.trim(),
-                        role: {json.dumps(self.admin_create_role)},
+                        role: {json.dumps(self._role_code(self.admin_create_role) or "DRIVER")},
                         password: passwordInput.value,
                         password_confirmation: confirmationInput.value,
                         reason: reason ? reason.value.trim() : ''
@@ -1431,109 +1563,15 @@ class PortalState(rx.State):
             self.admin_user_error = data.get("message", "The account could not be created.")
             return
 
-        self.admin_user_success = "Account created as Pending. Approval is required before sign-in."
-        return PortalState.load_admin_user_directory(self.admin_user_page_key, 1)
-
-    @rx.event
-    def change_admin_user_status(self, user_id: str, action: str):
-        self.admin_user_loading = True
-        self.admin_user_error = ""
         self.admin_user_success = ""
-        script = f"""
-        (async () => {{
-            const apiBase = {json.dumps(API_BASE)};
-            const userId = {json.dumps(user_id)};
-            const action = {json.dumps(action)};
-            try {{
-                const reasonInput = document.getElementById('admin-user-action-reason');
-                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
-                if (!csrfResponse.ok) {{
-                    return JSON.stringify({{ status: 'error', message: 'Could not obtain a CSRF token.' }});
-                }}
-                const csrf = await csrfResponse.json();
-                const response = await fetch(
-                    apiBase + '/api/v1/accounts/approvals/' + encodeURIComponent(userId) + '/',
-                    {{
-                        method: 'POST',
-                        credentials: 'include',
-                        headers: {{
-                            'Content-Type': 'application/json',
-                            'X-CSRFToken': csrf.csrfToken
-                        }},
-                        body: JSON.stringify({{
-                            action,
-                            reason: reasonInput ? reasonInput.value.trim() : ''
-                        }})
-                    }}
-                );
-                let body = {{}};
-                try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
-                if (!response.ok) {{
-                    const detail = body.detail;
-                    const errors = detail && typeof detail === 'object' ? detail : body;
-                    const firstError = Object.values(errors).flat()[0];
-                    const fallback = 'Account action failed (HTTP ' +
-                        response.status + ').';
-                    const message = (typeof detail === 'string' && detail) ||
-                        (firstError ? String(firstError) : fallback);
-                    return JSON.stringify({{
-                        status: 'error',
-                        message
-                    }});
-                }}
-                const profileResponse = await fetch(
-                    apiBase + '/api/v1/accounts/users/' + encodeURIComponent(userId) + '/',
-                    {{ credentials: 'include' }}
-                );
-                const historyResponse = await fetch(
-                    apiBase + '/api/v1/accounts/users/' + encodeURIComponent(userId) + '/history/?page_size=50',
-                    {{ credentials: 'include' }}
-                );
-                const profile = profileResponse.ok ? await profileResponse.json() : null;
-                const historyBody = historyResponse.ok ? await historyResponse.json() : {{}};
-                return JSON.stringify({{
-                    status: 'ok',
-                    user: body,
-                    profile,
-                    history: Array.isArray(historyBody.results) ? historyBody.results : [],
-                    message: 'Account status updated.'
-                }});
-            }} catch (error) {{
-                return JSON.stringify({{
-                    status: 'error',
-                    message: 'Could not reach the Django API. Check the backend and CORS configuration.'
-                }});
-            }}
-        }})()
-        """
-        return rx.call_script(script, callback=PortalState.handle_admin_user_action_result)
-
-    @rx.event
-    def handle_admin_user_action_result(self, result: str):
-        self.admin_user_loading = False
-        try:
-            data = json.loads(result)
-        except json.JSONDecodeError:
-            self.admin_user_error = "The account action response could not be read."
-            return
-
-        if data.get("status") != "ok":
-            self.admin_user_error = data.get("message", "The account action failed.")
-            return
-
-        user = data.get("user", {})
-        if data.get("profile"):
-            self._set_admin_user_profile(data["profile"], data.get("history", []))
-        elif str(user.get("id", "")) == self.admin_selected_user_id:
-            selected = dict(self.admin_selected_user)
-            selected["status"] = user.get("status", selected.get("status", ""))
-            selected["updated_at"] = user.get("updated_at", selected.get("updated_at", ""))
-            self.admin_selected_user = selected
-        self.admin_user_success = data.get("message", "Account status updated.")
-        return PortalState.load_admin_user_directory(
-            self.admin_user_page_key,
-            self.admin_user_page,
-        )
+        self.create_user_open = False
+        return [
+            rx.toast.success(
+                "Account created as Pending. Approve it before they can sign in.",
+                position="top-center",
+            ),
+            PortalState.load_admin_user_directory(self.admin_user_page_key, 1),
+        ]
 
     @rx.event
     def reset_selected_user_password(self):
@@ -1616,6 +1654,245 @@ class PortalState(rx.State):
         self.admin_password_reset_error = ""
         self.admin_user_profile_success = data.get("message", "Temporary password set.")
 
+
+    # ----- User administration ----------------------------------------------------
+
+    @staticmethod
+    def _role_code(label: str) -> str:
+        for code, text in USER_ROLE_LABELS.items():
+            if label in (code, text):
+                return code
+        return ""
+
+    @staticmethod
+    def _status_code(label: str) -> str:
+        for code, text in USER_STATUS_LABELS.items():
+            if label in (code, text):
+                return code
+        return ""
+
+    @staticmethod
+    def _user_row(user: dict) -> dict[str, str]:
+        organization = user.get("organization") or {}
+        outlet = organization.get("outlet") or ""
+        county = organization.get("county") or ""
+        role = user.get("role", "")
+        status = user.get("status", "")
+        return {
+            "id": str(user.get("id", "")),
+            "full_name": user.get("full_name", "") or "Unnamed",
+            "phone": user.get("phone", ""),
+            "initials": _initials(user.get("full_name", "")),
+            "role": role,
+            "role_label": USER_ROLE_LABELS.get(role, _readable_cell(role)),
+            "status": status,
+            "status_label": USER_STATUS_LABELS.get(status, _readable_cell(status)),
+            "assignment": " · ".join(part for part in (outlet, county) if part) or "Not assigned",
+            "joined": _readable_cell(str(user.get("created_at", ""))[:10]),
+        }
+
+    @rx.event
+    def set_create_user_open(self, value: bool):
+        self.create_user_open = value
+        if value:
+            self.admin_user_error = ""
+
+    @rx.event
+    def open_user_profile(self, user_id: str):
+        self.user_profile_open = True
+        self.admin_selected_user = {}
+        self.admin_user_history = []
+        return PortalState.load_admin_user_profile(user_id)
+
+    @rx.event
+    def set_user_profile_open(self, value: bool):
+        self.user_profile_open = value
+
+    @rx.event
+    def open_user_action(self, user_id: str, full_name: str, role_label: str, action: str):
+        title, text, confirm, danger = USER_ACTION_COPY[action]
+        role = role_label or "user"
+        self.user_dialog_kind = action
+        self.user_dialog_user_id = user_id
+        self.user_dialog_user_name = full_name
+        self.user_dialog_user_role = role_label
+        self.user_dialog_title = title.format(name=full_name, role=role)
+        self.user_dialog_text = text.format(name=full_name, role=role)
+        self.user_dialog_confirm = confirm
+        self.user_dialog_danger = danger
+        self.user_dialog_busy = False
+        self.user_dialog_error = ""
+
+    @rx.event
+    def deactivate_instead(self):
+        return PortalState.open_user_action(
+            self.user_dialog_user_id, self.user_dialog_user_name, self.user_dialog_user_role, "deactivate"
+        )
+
+    @rx.event
+    def set_user_dialog_open(self, value: bool):
+        if not value and not self.user_dialog_busy:
+            self.user_dialog_kind = ""
+
+    @rx.event
+    def confirm_user_action(self):
+        kind = self.user_dialog_kind
+        user_id = self.user_dialog_user_id
+        if not kind or not user_id:
+            return
+        self.user_dialog_busy = True
+        self.user_dialog_error = ""
+        reason = "(document.getElementById('user-action-reason')?.value || '').trim()"
+        users = f"{API_BASE}/api/v1/accounts/users/{user_id}/"
+        if kind == "delete":
+            script = _api_write_script("DELETE", users, f"{{ reason: {reason} }}")
+        elif kind == "impersonate":
+            script = _api_write_script("POST", users + "impersonate/", f"{{ reason: {reason} }}")
+        else:
+            script = _api_write_script(
+                "POST",
+                f"{API_BASE}/api/v1/accounts/approvals/{user_id}/",
+                f"{{ action: {json.dumps(kind)}, reason: {reason} }}",
+            )
+        return rx.call_script(script, callback=PortalState.handle_user_action_result)
+
+    @rx.event
+    def handle_user_action_result(self, result: str):
+        self.user_dialog_busy = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            data = {"status": "error", "message": "The response could not be read."}
+        if data.get("status") != "ok":
+            self.user_dialog_error = data.get("message", "That didn't work. Try again.")
+            return
+        kind = self.user_dialog_kind
+        user_id = self.user_dialog_user_id
+        name = self.user_dialog_user_name
+        self.user_dialog_kind = ""
+
+        if kind == "impersonate":
+            user = data.get("data") or {}
+            self._set_user(
+                {
+                    "id": user.get("id"),
+                    "full_name": user.get("full_name", ""),
+                    "phone": user.get("phone", ""),
+                    "role": user.get("role", ""),
+                    "account_status": user.get("status", ""),
+                    "impersonator": (user.get("impersonator") or {}).get("full_name", "an Administrator"),
+                }
+            )
+            return rx.redirect(ROLE_HOME.get(self.user_role, "/"))
+
+        done = {
+            "delete": f"{name} was deleted.",
+            "approve": f"{name} was approved and can now sign in.",
+            "reject": f"{name} was rejected.",
+            "suspend": f"{name} was suspended.",
+            "deactivate": f"{name} was deactivated.",
+            "reactivate": f"{name} was reactivated.",
+        }.get(kind, "Done.")
+        events = [
+            rx.toast.success(done, position="top-center"),
+            PortalState.load_admin_user_directory(self.admin_user_page_key, self.admin_user_page),
+        ]
+        if kind == "delete":
+            if self.admin_selected_user_id == user_id:
+                self.user_profile_open = False
+                self.admin_selected_user_id = ""
+                self.admin_selected_user = {}
+        elif self.user_profile_open and self.admin_selected_user_id == user_id:
+            events.append(PortalState.load_admin_user_profile(user_id))
+        return events
+
+    @rx.event
+    def create_reset_link(self, user_id: str, full_name: str):
+        self.reset_link_open = True
+        self.reset_link_loading = True
+        self.reset_link_error = ""
+        self.reset_link_url = ""
+        self.reset_link_name = full_name
+        script = _api_write_script(
+            "POST", f"{API_BASE}/api/v1/accounts/users/{user_id}/reset-link/"
+        ).replace(
+            "return JSON.stringify({ status: 'ok', data });",
+            "data.origin = window.location.origin; return JSON.stringify({ status: 'ok', data });",
+        )
+        return rx.call_script(script, callback=PortalState.handle_reset_link)
+
+    @rx.event
+    def handle_reset_link(self, result: str):
+        self.reset_link_loading = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            data = {"status": "error", "message": "The response could not be read."}
+        if data.get("status") != "ok":
+            self.reset_link_error = data.get("message", "The reset link could not be created.")
+            return
+        link = data.get("data") or {}
+        url = (
+            f"{link.get('origin', '')}/reset-password?"
+            + urlencode({"uid": link.get("uid", ""), "token": link.get("token", "")})
+        )
+        hours = str(link.get("expires_in_hours", 24))
+        first_name = (link.get("full_name") or self.reset_link_name or "").split(" ")[0]
+        message = (
+            f"Hi {first_name}, use this link to set a new DealerVan password. "
+            f"It works once and expires in {hours} hours: {url}"
+        )
+        phone_digits = re.sub(r"\D", "", link.get("phone", ""))
+        self.reset_link_url = url
+        self.reset_link_hours = hours
+        self.reset_link_whatsapp = f"https://wa.me/{phone_digits}?text={quote(message)}"
+        self.reset_link_sms = f"sms:{link.get('phone', '')}?body={quote(message)}"
+        self.reset_link_error = ""
+        if self.user_profile_open and self.admin_selected_user_id:
+            return PortalState.load_admin_user_profile(self.admin_selected_user_id)
+
+    @rx.event
+    def set_reset_link_open(self, value: bool):
+        self.reset_link_open = value
+
+    @rx.event
+    def copy_reset_link(self):
+        return [
+            rx.set_clipboard(self.reset_link_url),
+            rx.toast.success("Link copied. Paste it in a private message.", position="top-center"),
+        ]
+
+    @rx.event
+    def stop_impersonating(self):
+        self.loading = True
+        script = _api_write_script("POST", f"{API_BASE}/api/v1/accounts/impersonate/stop/")
+        return rx.call_script(script, callback=PortalState.handle_stop_impersonating)
+
+    @rx.event
+    def handle_stop_impersonating(self, result: str):
+        self.loading = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            data = {"status": "error", "message": "The response could not be read."}
+        if data.get("status") != "ok":
+            if data.get("http") in (401, 403):
+                self._clear_user()
+                return rx.redirect("/")
+            return rx.toast.error(data.get("message", "Couldn't return to your account."), position="top-center")
+        user = data.get("data") or {}
+        self._set_user(
+            {
+                "id": user.get("id"),
+                "full_name": user.get("full_name", ""),
+                "phone": user.get("phone", ""),
+                "role": user.get("role", ""),
+                "account_status": user.get("status", ""),
+                "impersonator": "",
+            }
+        )
+        return rx.redirect("/admin/users")
+
     @rx.event
     def handle_page_result(self, result: str):
         self.loading = False
@@ -1688,6 +1965,8 @@ class PortalState(rx.State):
         self.user_phone = data.get("phone", "")
         self.user_role = data.get("role", "")
         self.user_status = data.get("account_status", "")
+        if "impersonator" in data:
+            self.impersonator_name = data.get("impersonator") or ""
 
     def _clear_user(self):
         self.authenticated = False
@@ -1696,6 +1975,7 @@ class PortalState(rx.State):
         self.user_phone = ""
         self.user_role = ""
         self.user_status = ""
+        self.impersonator_name = ""
         self._clear_data()
 
     def _clear_data(self):
@@ -1728,8 +2008,12 @@ class PortalState(rx.State):
         self.admin_user_history = []
         self.admin_user_profile_loading = False
         self.admin_user_profile_error = ""
-        self.admin_create_role = "DRIVER"
+        self.admin_create_role = "Driver"
         self.admin_user_page_key = "admin-users"
+        self.user_profile_open = False
+        self.create_user_open = False
+        self.user_dialog_kind = ""
+        self.reset_link_open = False
 
     # ----- Greeting -------------------------------------------------------------
 

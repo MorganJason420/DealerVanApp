@@ -102,7 +102,7 @@ def _documents_table() -> rx.Component:
                 class_name="state-panel state-error",
             ),
             rx.cond(
-                DocumentState.records == [],
+                (DocumentState.records.length() == 0),
                 rx.box(
                     rx.icon("inbox", size=20),
                     rx.text("No documents match these filters.", class_name="state-text"),
@@ -253,7 +253,7 @@ def _version_history() -> rx.Component:
                     class_name="section-title",
                 ),
                 rx.cond(
-                    DocumentState.versions == [],
+                    (DocumentState.versions.length() == 0),
                     rx.box(
                         rx.text("No previous versions have been recorded.", class_name="state-text"),
                         class_name="state-panel",

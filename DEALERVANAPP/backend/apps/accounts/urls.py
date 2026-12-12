@@ -2,15 +2,20 @@ from django.urls import path
 
 from .views import (
     AccountApprovalView,
+    AdministratorPasswordResetLinkView,
     AdministratorPasswordResetView,
     AdminUserDetailView,
     AdminUserHistoryView,
     AdminUserListCreateView,
+    ImpersonateUserView,
     LoginView,
     LogoutView,
     MeView,
     PasswordChangeView,
+    PasswordResetLinkConfirmView,
+    PasswordResetLinkVerifyView,
     RegisterView,
+    StopImpersonationView,
     csrf_token_view,
 )
 
@@ -25,5 +30,10 @@ urlpatterns = [
     path("me/", MeView.as_view()),
     path("password/change/", PasswordChangeView.as_view()),
     path("users/<int:pk>/password-reset/", AdministratorPasswordResetView.as_view()),
+    path("users/<int:pk>/reset-link/", AdministratorPasswordResetLinkView.as_view()),
+    path("users/<int:pk>/impersonate/", ImpersonateUserView.as_view()),
+    path("impersonate/stop/", StopImpersonationView.as_view()),
+    path("password/reset/verify/", PasswordResetLinkVerifyView.as_view()),
+    path("password/reset/confirm/", PasswordResetLinkConfirmView.as_view()),
     path("approvals/<int:pk>/", AccountApprovalView.as_view()),
 ]

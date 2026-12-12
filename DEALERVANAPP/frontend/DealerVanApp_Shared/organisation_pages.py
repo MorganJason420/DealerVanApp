@@ -50,7 +50,7 @@ def _county_detail() -> rx.Component:
                 class_name="state-panel state-error",
             ),
             rx.cond(
-                OrganisationState.detail_rows != [],
+                (OrganisationState.detail_rows.length() > 0),
                 rx.box(
                     rx.vstack(
                         rx.heading(OrganisationState.detail_title, size="3"),
@@ -90,7 +90,7 @@ def _county_table() -> rx.Component:
                 class_name="state-panel state-error",
             ),
             rx.cond(
-                OrganisationState.counties == [],
+                (OrganisationState.counties.length() == 0),
                 rx.box(
                     rx.icon("inbox", size=20),
                     rx.text("No counties match the selected search and filters.", class_name="state-text"),
@@ -271,7 +271,7 @@ def _outlet_table() -> rx.Component:
                 class_name="state-panel state-error",
             ),
             rx.cond(
-                OrganisationState.outlets == [],
+                (OrganisationState.outlets.length() == 0),
                 rx.box(
                     rx.icon("inbox", size=20),
                     rx.text("No outlets match the selected search and filters.", class_name="state-text"),
@@ -451,22 +451,40 @@ def _assignment_form() -> rx.Component:
                 ),
             ),
             rx.grid(
-                rx.input(
-                    id="org-assignment-start",
-                    type="date",
-                    placeholder="Effective from",
-                    class_name="login-input",
+                rx.vstack(
+                    rx.text("Starts", class_name="field-label"),
+                    rx.input(
+                        id="org-assignment-start",
+                        type="date",
+                        placeholder="Effective from",
+                        class_name="login-input",
+                        width="100%",
+                    ),
+                    spacing="1",
+                    align="stretch",
                 ),
-                rx.input(
-                    id="org-assignment-end",
-                    type="date",
-                    placeholder="Effective to (blank means current)",
-                    class_name="login-input",
+                rx.vstack(
+                    rx.text("Ends (leave blank if it's current)", class_name="field-label"),
+                    rx.input(
+                        id="org-assignment-end",
+                        type="date",
+                        placeholder="Effective to (blank means current)",
+                        class_name="login-input",
+                        width="100%",
+                    ),
+                    spacing="1",
+                    align="stretch",
                 ),
-                rx.input(
-                    id="org-assignment-reason",
-                    placeholder="Reason (optional)",
-                    class_name="login-input",
+                rx.vstack(
+                    rx.text("Reason", class_name="field-label"),
+                    rx.input(
+                        id="org-assignment-reason",
+                        placeholder="Optional",
+                        class_name="login-input",
+                        width="100%",
+                    ),
+                    spacing="1",
+                    align="stretch",
                 ),
                 grid_template_columns="repeat(auto-fit, minmax(190px, 1fr))",
                 class_name="admin-user-create-grid",
@@ -504,7 +522,7 @@ def _assignment_table() -> rx.Component:
         "minmax(170px, 1.2fr)"
     )
     return rx.cond(
-        OrganisationState.assignments == [],
+        (OrganisationState.assignments.length() == 0),
         rx.box(
             rx.icon("inbox", size=20),
             rx.text("No assignment history is available.", class_name="state-text"),
@@ -529,12 +547,12 @@ def _assignment_table() -> rx.Component:
                         rx.text(row[4], class_name="table-cell"),
                         rx.text(row[5], class_name="table-cell"),
                         rx.text(row[6], class_name="table-cell"),
-                        rx.text(row[7], class_name="table-cell"),
+                        rx.text(row[10], class_name="table-cell"),
                         rx.text(
-                            rx.cond(row[8] == "", "Current", row[8]),
+                            rx.cond(row[8] == "", "Current", row[11]),
                             class_name="table-cell",
                         ),
-                        rx.text(row[9], class_name="table-cell"),
+                        rx.text(rx.cond(row[9] == "", "—", row[9]), class_name="table-cell"),
                         rx.button(
                             "Edit dates / transfer",
                             on_click=OrganisationState.edit_assignment(
