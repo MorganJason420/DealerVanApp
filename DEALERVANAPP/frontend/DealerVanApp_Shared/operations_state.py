@@ -2,7 +2,7 @@ import json
 
 import reflex as rx
 
-from .portal_state import API_BASE, CSRF_URL
+from .portal_state import API_BASE, CSRF_URL, PortalState
 
 TRIPS_URL = f"{API_BASE}/api/v1/trips/"
 STOPS_URL = f"{TRIPS_URL}stops/"
@@ -107,67 +107,71 @@ class OperationsState(rx.State):
                 ? data
                 : (Array.isArray(data.results) ? data.results : []);
             try {{
+                // Start loading the data while the session is checked.
+                const dataPromise = (async () => {{
+                    const endpoint = pageKey.indexOf('incident') >= 0
+                        ? '/api/v1/fleet/incidents/'
+                        : '/api/v1/trips/';
+                    const params = new URLSearchParams({{
+                        page_size: '50',
+                        page: String({json.dumps(self.page_number)})
+                    }});
+                    if ({json.dumps(search)}) params.set('search', {json.dumps(search)});
+                    const data = await fetchJson(endpoint + '?' + params.toString());
+                    const recordRows = rows(data).map((row) => {{
+                        if (pageKey.indexOf('incident') >= 0) {{
+                            return [
+                                String(row.id), row.vehicle_registration || '', row.incident_type || '',
+                                row.reporter_name || '', row.status || '', row.location || '',
+                                row.occurred_at || '', row.description || '', String(Boolean(row.is_serious))
+                            ];
+                        }}
+                        return [
+                            String(row.id), row.reference || '', row.driver_name || '',
+                            row.vehicle_registration || '', row.outlet_name || '',
+                            (row.origin || '') + ' → ' + (row.destination || ''),
+                            row.scheduled_date || '', row.status || '',
+                            row.start_odometer == null ? '—' : String(row.start_odometer),
+                            row.end_odometer == null ? '—' : String(row.end_odometer)
+                        ];
+                    }});
+
+                    let drivers = [];
+                    let vehicles = [];
+                    let outlets = [];
+                    if (pageKey === 'admin-trips') {{
+                        const options = await fetchJson('/api/v1/organisation/assignment-options/');
+                        drivers = (options.drivers || []).map((item) =>
+                            String(item.id) + ' - ' + item.label
+                        );
+                        vehicles = (options.vehicles || []).map((item) =>
+                            String(item.id) + ' - ' + item.label
+                        );
+                        outlets = (options.outlets || []).map((item) =>
+                            String(item.id) + ' - ' + item.label
+                        );
+                    }} else if (pageKey === 'driver-incidents') {{
+                        const vehicleData = await fetchJson('/api/v1/fleet/vehicles/?page_size=100');
+                        vehicles = rows(vehicleData).map((item) =>
+                            String(item.id) + ' - ' + item.registration_number
+                        );
+                    }}
+                    return JSON.stringify({{
+                        status: 'ok',
+                        records: recordRows,
+                        drivers: drivers,
+                        vehicles: vehicles,
+                        outlets: outlets,
+                        count: Number(data.count !== undefined ? data.count : recordRows.length),
+                        has_next: Boolean(data.next),
+                        stops: []
+                    }});
+                }})();
+                dataPromise.catch(() => {{}});
                 const user = await fetchJson('/api/v1/accounts/me/');
                 if (user.status !== 'ACTIVE') return JSON.stringify({{ status: 'inactive' }});
                 if (user.role !== expectedRole) return JSON.stringify({{ status: 'forbidden' }});
-
-                const endpoint = pageKey.indexOf('incident') >= 0
-                    ? '/api/v1/fleet/incidents/'
-                    : '/api/v1/trips/';
-                const params = new URLSearchParams({{
-                    page_size: '50',
-                    page: String({json.dumps(self.page_number)})
-                }});
-                if ({json.dumps(search)}) params.set('search', {json.dumps(search)});
-                const data = await fetchJson(endpoint + '?' + params.toString());
-                const recordRows = rows(data).map((row) => {{
-                    if (pageKey.indexOf('incident') >= 0) {{
-                        return [
-                            String(row.id), row.vehicle_registration || '', row.incident_type || '',
-                            row.reporter_name || '', row.status || '', row.location || '',
-                            row.occurred_at || '', row.description || '', String(Boolean(row.is_serious))
-                        ];
-                    }}
-                    return [
-                        String(row.id), row.reference || '', row.driver_name || '',
-                        row.vehicle_registration || '', row.outlet_name || '',
-                        (row.origin || '') + ' → ' + (row.destination || ''),
-                        row.scheduled_date || '', row.status || '',
-                        row.start_odometer == null ? '—' : String(row.start_odometer),
-                        row.end_odometer == null ? '—' : String(row.end_odometer)
-                    ];
-                }});
-
-                let drivers = [];
-                let vehicles = [];
-                let outlets = [];
-                if (pageKey === 'admin-trips') {{
-                    const options = await fetchJson('/api/v1/organisation/assignment-options/');
-                    drivers = (options.drivers || []).map((item) =>
-                        String(item.id) + ' - ' + item.label
-                    );
-                    vehicles = (options.vehicles || []).map((item) =>
-                        String(item.id) + ' - ' + item.label
-                    );
-                    outlets = (options.outlets || []).map((item) =>
-                        String(item.id) + ' - ' + item.label
-                    );
-                }} else if (pageKey === 'driver-incidents') {{
-                    const vehicleData = await fetchJson('/api/v1/fleet/vehicles/?page_size=100');
-                    vehicles = rows(vehicleData).map((item) =>
-                        String(item.id) + ' - ' + item.registration_number
-                    );
-                }}
-                return JSON.stringify({{
-                    status: 'ok',
-                    records: recordRows,
-                    drivers: drivers,
-                    vehicles: vehicles,
-                    outlets: outlets,
-                    count: Number(data.count !== undefined ? data.count : recordRows.length),
-                    has_next: Boolean(data.next),
-                    stops: []
-                }});
+                return await dataPromise;
             }} catch (error) {{
                 return JSON.stringify({{
                     status: 'error',
@@ -189,7 +193,8 @@ class OperationsState(rx.State):
         status = data.get("status")
         if status in ("inactive", "anonymous"):
             self.error = "Your active account session is required."
-            return
+            # Let the portal confirm the session and show the sign-in screen.
+            return PortalState.recheck_session
         if status == "forbidden":
             self.error = "These operational records are not available for your role."
             return

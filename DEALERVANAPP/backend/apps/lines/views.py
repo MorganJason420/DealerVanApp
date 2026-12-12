@@ -281,7 +281,7 @@ class LineBatchViewSet(viewsets.ModelViewSet):
 
     def _locked(self, pk):
         batch = self.get_object()
-        return LineBatch.objects.select_for_update().select_related("holder", "deliver_to").get(pk=batch.pk)
+        return LineBatch.objects.select_for_update(of=("self",)).select_related("holder", "deliver_to").get(pk=batch.pk)
 
     @staticmethod
     def _remaining(batch):

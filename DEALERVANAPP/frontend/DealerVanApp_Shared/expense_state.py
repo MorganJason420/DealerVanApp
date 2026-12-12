@@ -2,7 +2,7 @@ import json
 
 import reflex as rx
 
-from .portal_state import API_BASE, CSRF_URL
+from .portal_state import API_BASE, CSRF_URL, PortalState
 
 EXPENSES_URL = f"{API_BASE}/api/v1/expenses/"
 EXPENSE_CATEGORIES = ["FUEL", "AIRTIME", "MAINTENANCE", "COMPLIANCE", "OTHER"]
@@ -98,63 +98,67 @@ class ExpenseState(rx.State):
                 return data;
             }};
             try {{
+                // Start loading the data while the session is checked.
+                const dataPromise = (async () => {{
+                    const params = new URLSearchParams({{
+                        page_size: '50',
+                        page: String({json.dumps(self.page_number)})
+                    }});
+                    if ({json.dumps(search)}) params.set('search', {json.dumps(search)});
+                    if ({json.dumps(category)} !== 'All categories') {{
+                        params.set('category', {json.dumps(category)});
+                    }}
+                    if ({json.dumps(date_from)}) params.set('date__gte', {json.dumps(date_from)});
+                    if ({json.dumps(date_to)}) params.set('date__lte', {json.dumps(date_to)});
+                    const [expenseData, options] = await Promise.all([
+                        fetchJson('/api/v1/expenses/?' + params.toString()),
+                        fetchJson('/api/v1/organisation/assignment-options/')
+                    ]);
+                    const rows = Array.isArray(expenseData.results) ? expenseData.results : [];
+                    const mapped = rows.map((row) => {{
+                        const detail = row.fuel_details
+                            ? row.fuel_details.liters + ' L @ KES ' +
+                                row.fuel_details.price_per_liter + ' · Odometer ' +
+                                (row.fuel_details.odometer == null ? '—' : row.fuel_details.odometer)
+                            : (row.airtime_details
+                                ? row.airtime_details.recipient_phone + ' · ' +
+                                    row.airtime_details.network
+                                : '');
+                        return [
+                            String(row.id), row.date || '', row.category || '',
+                            String(row.amount || '0.00'),
+                            [row.vehicle_registration, row.outlet_name].filter(Boolean).join(' · ') || '—',
+                            row.description || '', row.is_void ? 'VOID' : 'ACTIVE',
+                            detail, row.void_reason || '',
+                            row.replaced_by == null ? '' : String(row.replaced_by),
+                            row.vehicle == null ? '' : String(row.vehicle),
+                            row.outlet == null ? '' : String(row.outlet),
+                            row.fuel_details ? String(row.fuel_details.liters) : '',
+                            row.fuel_details ? String(row.fuel_details.price_per_liter) : '',
+                            row.fuel_details && row.fuel_details.odometer != null
+                                ? String(row.fuel_details.odometer) : '',
+                            row.airtime_details ? row.airtime_details.recipient_phone : '',
+                            row.airtime_details ? row.airtime_details.network : ''
+                        ];
+                    }});
+                    return JSON.stringify({{
+                        status: 'ok',
+                        records: mapped,
+                        vehicles: (options.vehicles || []).map((item) =>
+                            String(item.id) + ' - ' + item.label
+                        ),
+                        outlets: (options.outlets || []).map((item) =>
+                            String(item.id) + ' - ' + item.label
+                        ),
+                        count: Number(expenseData.count !== undefined ? expenseData.count : mapped.length),
+                        has_next: Boolean(expenseData.next)
+                    }});
+                }})();
+                dataPromise.catch(() => {{}});
                 const user = await fetchJson('/api/v1/accounts/me/');
                 if (user.status !== 'ACTIVE') return JSON.stringify({{ status: 'inactive' }});
                 if (user.role !== 'ADMINISTRATOR') return JSON.stringify({{ status: 'forbidden' }});
-
-                const params = new URLSearchParams({{
-                    page_size: '50',
-                    page: String({json.dumps(self.page_number)})
-                }});
-                if ({json.dumps(search)}) params.set('search', {json.dumps(search)});
-                if ({json.dumps(category)} !== 'All categories') {{
-                    params.set('category', {json.dumps(category)});
-                }}
-                if ({json.dumps(date_from)}) params.set('date__gte', {json.dumps(date_from)});
-                if ({json.dumps(date_to)}) params.set('date__lte', {json.dumps(date_to)});
-                const [expenseData, options] = await Promise.all([
-                    fetchJson('/api/v1/expenses/?' + params.toString()),
-                    fetchJson('/api/v1/organisation/assignment-options/')
-                ]);
-                const rows = Array.isArray(expenseData.results) ? expenseData.results : [];
-                const mapped = rows.map((row) => {{
-                    const detail = row.fuel_details
-                        ? row.fuel_details.liters + ' L @ KES ' +
-                            row.fuel_details.price_per_liter + ' · Odometer ' +
-                            (row.fuel_details.odometer == null ? '—' : row.fuel_details.odometer)
-                        : (row.airtime_details
-                            ? row.airtime_details.recipient_phone + ' · ' +
-                                row.airtime_details.network
-                            : '');
-                    return [
-                        String(row.id), row.date || '', row.category || '',
-                        String(row.amount || '0.00'),
-                        [row.vehicle_registration, row.outlet_name].filter(Boolean).join(' · ') || '—',
-                        row.description || '', row.is_void ? 'VOID' : 'ACTIVE',
-                        detail, row.void_reason || '',
-                        row.replaced_by == null ? '' : String(row.replaced_by),
-                        row.vehicle == null ? '' : String(row.vehicle),
-                        row.outlet == null ? '' : String(row.outlet),
-                        row.fuel_details ? String(row.fuel_details.liters) : '',
-                        row.fuel_details ? String(row.fuel_details.price_per_liter) : '',
-                        row.fuel_details && row.fuel_details.odometer != null
-                            ? String(row.fuel_details.odometer) : '',
-                        row.airtime_details ? row.airtime_details.recipient_phone : '',
-                        row.airtime_details ? row.airtime_details.network : ''
-                    ];
-                }});
-                return JSON.stringify({{
-                    status: 'ok',
-                    records: mapped,
-                    vehicles: (options.vehicles || []).map((item) =>
-                        String(item.id) + ' - ' + item.label
-                    ),
-                    outlets: (options.outlets || []).map((item) =>
-                        String(item.id) + ' - ' + item.label
-                    ),
-                    count: Number(expenseData.count !== undefined ? expenseData.count : mapped.length),
-                    has_next: Boolean(expenseData.next)
-                }});
+                return await dataPromise;
             }} catch (error) {{
                 return JSON.stringify({{
                     status: 'error',
@@ -176,7 +180,8 @@ class ExpenseState(rx.State):
         status = data.get("status")
         if status in ("inactive", "anonymous"):
             self.error = "Your active account session is required."
-            return
+            # Let the portal confirm the session and show the sign-in screen.
+            return PortalState.recheck_session
         if status == "forbidden":
             self.error = "Expense records are only available to Administrators."
             return

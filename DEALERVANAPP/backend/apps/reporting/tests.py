@@ -2,6 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 from io import BytesIO
 
+from django.db import connection
 from django.test import TestCase
 from django.utils import timezone
 from openpyxl import load_workbook
@@ -336,6 +337,10 @@ class DashboardApiTests(TestCase):
     """The dashboard endpoint returns exact, role-scoped figures."""
 
     def setUp(self):
+        if connection.vendor == "postgresql":
+            # Trips are protected by row-level security: create fixtures as an administrator.
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT set_config('dealervan.actor_role', 'ADMINISTRATOR', false)")
         self.admin = self._user("700000191", User.Role.ADMINISTRATOR)
         self.ambassador = self._user("700000192", User.Role.BRAND_AMBASSADOR)
         self.driver = self._user("700000193", User.Role.DRIVER)

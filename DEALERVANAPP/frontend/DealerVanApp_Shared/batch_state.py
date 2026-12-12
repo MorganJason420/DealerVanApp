@@ -127,16 +127,15 @@ def _load_script(page_key: str, params: str) -> str:
             return rows;
         }};
         try {{
-            const me = await get('/api/v1/accounts/me/');
-            const boxes = await all('/api/v1/lines/batches/?page_size=200' + {json.dumps(params)});
-            let summary = null;
-            let ambassadors = [];
-            let drivers = [];
-            if (pageKey === 'admin-batches') {{
-                summary = await get('/api/v1/lines/batches/holders/');
-                ambassadors = await all('/api/v1/accounts/users/?role=BRAND_AMBASSADOR&status=ACTIVE&page_size=200');
-                drivers = await all('/api/v1/accounts/users/?role=DRIVER&status=ACTIVE&page_size=200');
-            }}
+            // These requests don't depend on each other, so run them together.
+            const isAdmin = pageKey === 'admin-batches';
+            const [me, boxes, summary, ambassadors, drivers] = await Promise.all([
+                get('/api/v1/accounts/me/'),
+                all('/api/v1/lines/batches/?page_size=200' + {json.dumps(params)}),
+                isAdmin ? get('/api/v1/lines/batches/holders/') : null,
+                isAdmin ? all('/api/v1/accounts/users/?role=BRAND_AMBASSADOR&status=ACTIVE&page_size=200') : [],
+                isAdmin ? all('/api/v1/accounts/users/?role=DRIVER&status=ACTIVE&page_size=200') : [],
+            ]);
             const person = (row) => ({{ id: row.id, full_name: row.full_name, phone: row.phone }});
             return JSON.stringify({{
                 status: 'ok', me: me.id, boxes, summary,

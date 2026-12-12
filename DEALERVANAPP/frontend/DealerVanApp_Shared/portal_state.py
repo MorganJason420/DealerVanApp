@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
@@ -10,6 +11,8 @@ import reflex as rx
 
 API_BASE = os.environ.get("DEALERVAN_API_URL", "http://localhost:8000").rstrip("/")
 ME_URL = f"{API_BASE}/api/v1/accounts/me/"
+# How long a confirmed session is trusted before it is checked again.
+SESSION_RECHECK_SECONDS = 60
 CSRF_URL = f"{API_BASE}/api/v1/accounts/csrf-token/"
 LOGIN_URL = f"{API_BASE}/api/v1/accounts/login/"
 LOGOUT_URL = f"{API_BASE}/api/v1/accounts/logout/"
@@ -270,7 +273,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "vehicles",
-        "note": "Vehicle records are live. Vehicle/outlet and vehicle/driver assignment endpoints are not exposed.",
+        "note": "Assign vehicles to outlets and drivers from the Organisation page.",
     },
     "admin-maintenance": {
         "route": "/admin/maintenance",
@@ -284,7 +287,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "maintenance",
-        "note": "Records are live. This frontend does not yet include maintenance entry or editing forms.",
+        "note": "Maintenance entries are kept as a permanent history and cannot be edited once saved.",
     },
     "admin-compliance": {
         "route": "/admin/compliance",
@@ -298,7 +301,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "compliance",
-        "note": "Records are live. Expiry alerts and compliance entry forms are not exposed by the current API.",
+        "note": "Records expiring within 30 days are highlighted. A vehicle with expired insurance or inspection cannot start new trips.",
     },
     "admin-trips": {
         "route": "/admin/trips",
@@ -312,7 +315,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "trips",
-        "note": "Trip records are live. Trip-stop management and administrative intervention history are not exposed.",
+        "note": "Select a trip to see its stops and full status history. Interventions require a reason and are recorded in the history.",
     },
     "admin-incidents": {
         "route": "/admin/incidents",
@@ -326,7 +329,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "incidents",
-        "note": "Incident records are live. Administrative response and status-transition actions are not exposed.",
+        "note": "Each status change records the action taken and is kept in the incident's history.",
     },
     "admin-expenses": {
         "route": "/admin/expenses",
@@ -340,7 +343,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "expenses",
-        "note": "Expense records are live and administrator-only. Entry and void/replace forms are not implemented.",
+        "note": "Expenses cannot be deleted. To correct one, void it and record a replacement; both stay in the history.",
     },
     "admin-documents": {
         "route": "/admin/documents",
@@ -586,7 +589,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "trips",
-        "note": "Trip start, complete, and abort actions exist in the backend but are not yet wired into this frontend.",
+        "note": "Start a trip with the current odometer reading and complete it when you return. Aborting a trip requires a reason.",
     },
     "driver-incidents": {
         "route": "/driver/incidents",
@@ -600,7 +603,7 @@ PAGE_SPECS = {
             }
         },
         "table_resource": "incidents",
-        "note": "The API scopes incident records to the reporting account. Incident creation is not wired into this frontend.",
+        "note": "You can see the incidents you have reported. Report a new incident from this page.",
     },
     "driver-batches": {
         "route": "/driver/boxes",
@@ -655,11 +658,79 @@ PAGE_SPECS = {
 }
 
 
+def _feature_loader(page_key: str, page_number: int = 1):
+    """Return the event(s) that load a page handled by a feature state, or None."""
+    if page_key.startswith("admin-report-"):
+        from .report_state import ReportingState
+
+        return ReportingState.load_report(page_key)
+    if page_key in (
+        "admin-vehicles",
+        "admin-maintenance",
+        "admin-compliance",
+        "driver-vehicle",
+    ):
+        from .fleet_state import FleetState
+
+        return FleetState.load_page(page_key, page_number)
+    if page_key in ("admin-batches", "driver-batches"):
+        from .batch_state import BoxState
+
+        return BoxState.load(page_key)
+    if page_key in (
+        "admin-lines",
+        "ambassador-lines",
+        "ambassador-registration",
+    ):
+        from .batch_state import BoxState
+        from .line_state import LineState
+
+        events = [LineState.load_page(page_key, page_number)]
+        if page_key != "admin-lines":
+            events.append(BoxState.load(page_key))
+        return events
+    if page_key in ("admin-counties", "admin-organisation"):
+        from .organisation_state import OrganisationState
+
+        return OrganisationState.load_page(page_key)
+    if page_key in (
+        "admin-trips",
+        "admin-incidents",
+        "driver-trips",
+        "driver-incidents",
+    ):
+        from .operations_state import OperationsState
+
+        return OperationsState.load_page(page_key, page_number)
+    if page_key == "admin-expenses":
+        from .expense_state import ExpenseState
+
+        return ExpenseState.load_page(page_number)
+    if page_key == "admin-documents":
+        from .document_state import DocumentState
+
+        return DocumentState.load_page(page_number)
+    if page_key in (
+        "admin-notifications",
+        "ambassador-notifications",
+        "driver-notifications",
+    ):
+        from .notification_state import NotificationState
+
+        return NotificationState.load_page(page_key, page_number)
+    if page_key in ("admin-users", "admin-approvals"):
+        return PortalState.load_admin_user_directory(page_key, page_number)
+    return None
+
+
 class PortalState(rx.State):
     authenticated: bool = False
     auth_checked: bool = False
     auth_error: str = ""
     requested_page_key: str = ""
+    preloaded_page_key: str = ""
+    # When the API last confirmed this session (server-side only).
+    _session_confirmed_at: float = 0.0
     user_id: int = 0
     user_full_name: str = ""
     user_phone: str = ""
@@ -707,6 +778,33 @@ class PortalState(rx.State):
     admin_user_profile_error: str = ""
     admin_user_profile_success: str = ""
     admin_password_reset_error: str = ""
+    # Sign-in/registration/sign-out progress and messages. Kept separate from
+    # page-data `loading`/`error_message` so slow dashboard requests never show
+    # "Signing in…" or page errors on the sign-in form.
+    auth_busy: bool = False
+    login_error: str = ""
+    # Incremented on sign-out. Page-data scripts echo the value they started
+    # with, and results from an older session are ignored.
+    session_epoch: int = 0
+
+    def _with_epoch(self, script: str) -> str:
+        """Wrap a call_script body so its JSON result carries the current session epoch."""
+        return f"""
+        (async () => {{
+            const raw = await {script.strip()};
+            try {{
+                const data = JSON.parse(raw);
+                data.session_epoch = {self.session_epoch};
+                return JSON.stringify(data);
+            }} catch (error) {{
+                return raw;
+            }}
+        }})()
+        """
+
+    def _is_stale(self, data: dict) -> bool:
+        epoch = data.get("session_epoch")
+        return epoch is not None and epoch != self.session_epoch
     admin_create_role: str = "Driver"
     impersonator_name: str = ""
     user_profile_open: bool = False
@@ -747,8 +845,9 @@ class PortalState(rx.State):
 
     @rx.event
     def check_root(self):
-        self.loading = True
-        self.error_message = ""
+        # A silent background check: it must not put the sign-in button into
+        # its "Signing in…" state.
+        self.auth_busy = False
         script = f"""
         (async () => {{
             try {{
@@ -772,12 +871,11 @@ class PortalState(rx.State):
 
     @rx.event
     def handle_root_check(self, result: str):
-        self.loading = False
         self.auth_checked = True
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
-            self.error_message = "The authentication response could not be read."
+            self.login_error = "The authentication response could not be read."
             return
 
         if data.get("status") == "authenticated":
@@ -789,12 +887,12 @@ class PortalState(rx.State):
         elif data.get("status") == "anonymous":
             self._clear_user()
         elif data.get("status") == "error":
-            self.error_message = data.get("message", "The session could not be checked.")
+            self.login_error = data.get("message", "The session could not be checked.")
 
     @rx.event
     def login(self):
-        self.loading = True
-        self.error_message = ""
+        self.auth_busy = True
+        self.login_error = ""
         self.success_message = ""
         script = f"""
         (async () => {{
@@ -813,9 +911,14 @@ class PortalState(rx.State):
                     headers: {{ 'Content-Type': 'application/json', 'X-CSRFToken': csrf.csrfToken }},
                     body: JSON.stringify({{ phone: phoneInput.value.trim(), password: passwordInput.value }})
                 }});
-                const data = await response.json();
+                let data = {{}};
+                try {{ data = await response.json(); }} catch (error) {{ data = {{}}; }}
                 if (!response.ok) {{
-                    const detail = data.detail || (data.non_field_errors && data.non_field_errors[0]) || 'Login failed (HTTP ' + response.status + ').';
+                    // Django may nest errors, e.g. {{detail: {{detail: '...'}}}}; show the first readable message.
+                    const messages = [data.detail, data.non_field_errors, data]
+                        .flatMap((value) => value && typeof value === 'object' ? Object.values(value).flat(Infinity) : [value])
+                        .filter((value) => typeof value === 'string' && value.trim());
+                    const detail = messages[0] || 'Login failed (HTTP ' + response.status + ').';
                     return JSON.stringify({{ status: 'error', message: detail }});
                 }}
                 return JSON.stringify({{
@@ -838,7 +941,7 @@ class PortalState(rx.State):
     @rx.event
     def toggle_registration(self):
         self.registration_mode = not self.registration_mode
-        self.error_message = ""
+        self.login_error = ""
         self.success_message = ""
 
     @rx.event
@@ -847,8 +950,8 @@ class PortalState(rx.State):
 
     @rx.event
     def register(self):
-        self.loading = True
-        self.error_message = ""
+        self.auth_busy = True
+        self.login_error = ""
         self.success_message = ""
         script = f"""
         (async () => {{
@@ -908,81 +1011,91 @@ class PortalState(rx.State):
 
     @rx.event
     def handle_registration_result(self, result: str):
-        self.loading = False
+        self.auth_busy = False
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
-            self.error_message = "The registration response could not be read."
+            self.login_error = "The registration response could not be read."
             return
         if data.get("status") != "registered":
-            self.error_message = data.get("message", "Registration failed.")
+            self.login_error = data.get("message", "Registration failed.")
             return
         self.registration_mode = False
-        self.error_message = ""
+        self.login_error = ""
         self.success_message = (
             "Registration submitted. An Administrator must approve your account before you can sign in."
         )
 
     @rx.event
     def handle_login_result(self, result: str):
-        self.loading = False
+        self.auth_busy = False
         self.auth_checked = True
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
-            self.error_message = "The login response could not be read."
+            self.login_error = "The login response could not be read."
             return
 
         if data.get("status") != "authenticated":
-            self.error_message = data.get("message", "Login failed.")
+            message = data.get("message")
+            self.login_error = message if isinstance(message, str) and message else "Login failed."
             return
         if data.get("account_status") != "ACTIVE":
-            self.error_message = "This account is not active."
+            self.login_error = "This account is not active."
             return
         role = data.get("role", "")
         if role not in ROLE_HOME:
-            self.error_message = "This account does not have a supported application role."
+            self.login_error = "This account does not have a supported application role."
             return
 
         self._set_user(data)
+        self.login_error = ""
         self.error_message = ""
         self.success_message = ""
         return rx.redirect(ROLE_HOME[role])
 
     @rx.event
     def logout(self):
-        self.loading = True
+        if self.auth_busy:
+            return
+        self.auth_busy = True
+        # Retire the current session generation now, so page-data requests that
+        # are still in flight cannot write errors or user data after sign-out.
+        self.session_epoch += 1
         script = f"""
         (async () => {{
-            const sessionEnded = async () => {{
-                try {{
-                    const me = await fetch({json.dumps(ME_URL)}, {{ credentials: 'include' }});
-                    return me.status === 401 || me.status === 403;
-                }} catch (error) {{
-                    return false;
-                }}
-            }};
+            const options = {{ credentials: 'include' }};
+            let logoutStatus = 0;
             try {{
-                let headers = {{}};
+                let token = '';
                 try {{
-                    const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
-                    if (csrfResponse.ok) headers = {{ 'X-CSRFToken': (await csrfResponse.json()).csrfToken }};
-                }} catch (error) {{}}
-                const response = await fetch({json.dumps(LOGOUT_URL)}, {{
-                    method: 'POST',
-                    credentials: 'include',
-                    headers
-                }});
-                if (response.ok || await sessionEnded()) return JSON.stringify({{ status: 'logged_out' }});
-                let detail = '';
-                try {{ detail = (await response.json()).detail || ''; }} catch (error) {{}}
-                return JSON.stringify({{
-                    status: 'error',
-                    message: 'Sign out failed (HTTP ' + response.status + ')' + (detail ? ': ' + detail : '.')
-                }});
+                    const csrfResponse = await fetch({json.dumps(CSRF_URL)}, options);
+                    if (csrfResponse.ok) token = (await csrfResponse.json()).csrfToken || '';
+                }} catch (error) {{ /* fall through to the session check */ }}
+                try {{
+                    const response = await fetch({json.dumps(LOGOUT_URL)}, {{
+                        ...options,
+                        method: 'POST',
+                        headers: token ? {{ 'X-CSRFToken': token }} : {{}}
+                    }});
+                    logoutStatus = response.status;
+                }} catch (error) {{ /* fall through to the session check */ }}
+                // Trust the session itself, not the logout reply: a 404/403 from the
+                // logout call is fine as long as the session is no longer active.
+                const me = await fetch({json.dumps(ME_URL)}, options);
+                if (me.ok) {{
+                    return JSON.stringify({{
+                        status: 'still_authenticated',
+                        message: 'Sign-out did not complete' +
+                            (logoutStatus ? ' (HTTP ' + logoutStatus + ')' : '') + '. Please try again.'
+                    }});
+                }}
+                return JSON.stringify({{ status: 'logged_out' }});
             }} catch (error) {{
-                if (await sessionEnded()) return JSON.stringify({{ status: 'logged_out' }});
-                return JSON.stringify({{ status: 'error', message: 'Could not reach the Django API to sign out.' }});
+                return JSON.stringify({{
+                    status: 'unreachable',
+                    message: 'Signed out on this device, but the server could not be reached to confirm it.'
+                }});
             }}
         }})()
         """
@@ -990,24 +1103,55 @@ class PortalState(rx.State):
 
     @rx.event
     def handle_logout_result(self, result: str):
-        self.loading = False
+        self.auth_busy = False
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
-            self.error_message = "The logout response could not be read."
-            return
-        if data.get("status") != "logged_out":
-            self.error_message = data.get("message", "Sign out failed.")
-            return rx.toast.error(self.error_message, position="top-center")
+            data = {"status": "logged_out"}
+        status = data.get("status")
+        if status == "still_authenticated":
+            return rx.toast.error(data.get("message", "Sign-out did not complete. Please try again."))
+
         self._clear_user()
+        self.loading = False
+        self.error_message = ""
+        self.success_message = ""
+        self.registration_mode = False
         self.auth_checked = True
+        self.login_error = data.get("message", "") if status == "unreachable" else ""
         return rx.redirect("/")
 
     @rx.event
     def check_portal_session(self, page_key: str):
         self.requested_page_key = page_key
-        self.auth_checked = False
         self.auth_error = ""
+        # Once signed in, show the page straight away and start loading its
+        # data. The session is re-checked afterwards, at most once a minute;
+        # if it has ended, the page asks the user to sign in again.
+        known_session = (
+            self.auth_checked
+            and self.authenticated
+            and self.user_role == PAGE_SPECS[page_key]["role"]
+        )
+        self.preloaded_page_key = page_key if known_session else ""
+        if known_session:
+            loader = self._page_loader(page_key)
+            events = list(loader) if isinstance(loader, list) else [loader]
+            if time.monotonic() - self._session_confirmed_at > SESSION_RECHECK_SECONDS:
+                events.append(PortalState.recheck_session)
+            return events
+        self.auth_checked = False
+        return self._session_check()
+
+    def _page_loader(self, page_key: str):
+        loader = _feature_loader(page_key)
+        return loader if loader is not None else PortalState.load_page(page_key)
+
+    @rx.event
+    def recheck_session(self):
+        return self._session_check()
+
+    def _session_check(self):
         script = f"""
         (async () => {{
             try {{
@@ -1036,7 +1180,7 @@ class PortalState(rx.State):
             }}
         }})()
         """
-        return rx.call_script(script, callback=PortalState.handle_portal_session)
+        return rx.call_script(self._with_epoch(script), callback=PortalState.handle_portal_session)
 
     @rx.event
     def handle_portal_session(self, result: str):
@@ -1047,6 +1191,8 @@ class PortalState(rx.State):
             self._clear_user()
             self.auth_error = "The session response could not be read."
             return
+        if self._is_stale(data):
+            return
         if data.get("status") == "error":
             self._clear_user()
             self.auth_error = data.get("message", "The session could not be checked.")
@@ -1055,6 +1201,8 @@ class PortalState(rx.State):
             self._clear_user()
             return
         self._set_user(data)
+        if self.preloaded_page_key == self.requested_page_key:
+            return
         if self.user_role == PAGE_SPECS[self.requested_page_key]["role"]:
             return [
                 PortalState.load_page(self.requested_page_key),
@@ -1063,66 +1211,9 @@ class PortalState(rx.State):
 
     @rx.event
     def load_page(self, page_key: str, page_number: int = 1):
-        if page_key.startswith("admin-report-"):
-            from .report_state import ReportingState
-
-            return ReportingState.load_report(page_key)
-        if page_key in (
-            "admin-vehicles",
-            "admin-maintenance",
-            "admin-compliance",
-            "driver-vehicle",
-        ):
-            from .fleet_state import FleetState
-
-            return FleetState.load_page(page_key, page_number)
-        if page_key in ("admin-batches", "driver-batches"):
-            from .batch_state import BoxState
-
-            return BoxState.load(page_key)
-        if page_key in (
-            "admin-lines",
-            "ambassador-lines",
-            "ambassador-registration",
-        ):
-            from .batch_state import BoxState
-            from .line_state import LineState
-
-            events = [LineState.load_page(page_key, page_number)]
-            if page_key != "admin-lines":
-                events.append(BoxState.load(page_key))
-            return events
-        if page_key in ("admin-counties", "admin-organisation"):
-            from .organisation_state import OrganisationState
-
-            return OrganisationState.load_page(page_key)
-        if page_key in (
-            "admin-trips",
-            "admin-incidents",
-            "driver-trips",
-            "driver-incidents",
-        ):
-            from .operations_state import OperationsState
-
-            return OperationsState.load_page(page_key, page_number)
-        if page_key == "admin-expenses":
-            from .expense_state import ExpenseState
-
-            return ExpenseState.load_page(page_number)
-        if page_key == "admin-documents":
-            from .document_state import DocumentState
-
-            return DocumentState.load_page(page_number)
-        if page_key in (
-            "admin-notifications",
-            "ambassador-notifications",
-            "driver-notifications",
-        ):
-            from .notification_state import NotificationState
-
-            return NotificationState.load_page(page_key, page_number)
-        if page_key in ("admin-users", "admin-approvals"):
-            return PortalState.load_admin_user_directory(page_key, page_number)
+        loader = _feature_loader(page_key, page_number)
+        if loader is not None:
+            return loader
 
         spec = PAGE_SPECS[page_key]
         self.page_key = page_key
@@ -1151,6 +1242,46 @@ class PortalState(rx.State):
             const resourceSpecs = {json.dumps(resources)};
             const apiBase = {json.dumps(API_BASE)};
             try {{
+                // Start loading the data while the session is checked.
+                let resolveUser;
+                const userReady = new Promise((resolve) => {{ resolveUser = resolve; }});
+                const dataPromise = (async () => {{
+                    const format = (value) => {{
+                        if (value === null || value === undefined || value === '') return '—';
+                        if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+                        if (typeof value === 'object') return value.id !== undefined ? String(value.id) : '—';
+                        return String(value);
+                    }};
+                    const entries = await Promise.all(Object.entries(resourceSpecs).map(async ([name, resource]) => {{
+                        try {{
+                            const response = await fetch(apiBase + resource.path, {{ credentials: 'include' }});
+                            let body = {{}};
+                            try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
+                            if (!response.ok) {{
+                                return [name, {{ error: body.detail || ('Request failed (HTTP ' + response.status + ').') }}];
+                            }}
+                            const sourceRows = Array.isArray(body) ? body : (Array.isArray(body.results) ? body.results : []);
+                            return [name, {{
+                                rows: sourceRows.map((row) => resource.fields.map((field) => format(row[field]))),
+                                count: Number(body.count !== undefined ? body.count : sourceRows.length),
+                                has_next: Boolean(body.next)
+                            }}];
+                        }} catch (error) {{
+                            return [name, {{ error: 'Could not reach this API endpoint.' }}];
+                        }}
+                    }}));
+                    const user = await userReady;
+                    return JSON.stringify({{
+                        status: 'ok',
+                        id: user.id,
+                        full_name: user.full_name || '',
+                        phone: user.phone || '',
+                        role: user.role || '',
+                        account_status: user.status || '',
+                        resources: Object.fromEntries(entries)
+                    }});
+                }})();
+                dataPromise.catch(() => {{}});
                 const meResponse = await fetch(apiBase + '/api/v1/accounts/me/', {{ credentials: 'include' }});
                 if (!meResponse.ok) return JSON.stringify({{ status: 'anonymous' }});
                 const user = await meResponse.json();
@@ -1165,46 +1296,14 @@ class PortalState(rx.State):
                         account_status: user.status || ''
                     }});
                 }}
-
-                const format = (value) => {{
-                    if (value === null || value === undefined || value === '') return '—';
-                    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-                    if (typeof value === 'object') return value.id !== undefined ? String(value.id) : '—';
-                    return String(value);
-                }};
-                const entries = await Promise.all(Object.entries(resourceSpecs).map(async ([name, resource]) => {{
-                    try {{
-                        const response = await fetch(apiBase + resource.path, {{ credentials: 'include' }});
-                        let body = {{}};
-                        try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
-                        if (!response.ok) {{
-                            return [name, {{ error: body.detail || ('Request failed (HTTP ' + response.status + ').') }}];
-                        }}
-                        const sourceRows = Array.isArray(body) ? body : (Array.isArray(body.results) ? body.results : []);
-                        return [name, {{
-                            rows: sourceRows.map((row) => resource.fields.map((field) => format(row[field]))),
-                            count: Number(body.count !== undefined ? body.count : sourceRows.length),
-                            has_next: Boolean(body.next)
-                        }}];
-                    }} catch (error) {{
-                        return [name, {{ error: 'Could not reach this API endpoint.' }}];
-                    }}
-                }}));
-                return JSON.stringify({{
-                    status: 'ok',
-                    id: user.id,
-                    full_name: user.full_name || '',
-                    phone: user.phone || '',
-                    role: user.role || '',
-                    account_status: user.status || '',
-                    resources: Object.fromEntries(entries)
-                }});
+                resolveUser(user);
+                return await dataPromise;
             }} catch (error) {{
                 return JSON.stringify({{ status: 'error', message: 'Could not reach the Django API. Check the backend and CORS configuration.' }});
             }}
         }})()
         """
-        return rx.call_script(script, callback=PortalState.handle_page_result)
+        return rx.call_script(self._with_epoch(script), callback=PortalState.handle_page_result)
 
     @rx.event
     def load_admin_user_directory(self, page_key: str, page_number: int = 1):
@@ -1232,6 +1331,71 @@ class PortalState(rx.State):
             const role = {json.dumps(self._role_code(self.admin_user_role_filter))};
             const status = {json.dumps(self._status_code(self.admin_user_status_filter))};
             try {{
+                // Start loading the data while the session is checked.
+                let resolveUser;
+                const userReady = new Promise((resolve) => {{ resolveUser = resolve; }});
+                const dataPromise = (async () => {{
+                    const params = new URLSearchParams({{
+                        page_size: '50',
+                        page: String(pageNumber)
+                    }});
+                    if (search) params.set('search', search);
+                    if (role) params.set('role', role);
+                    if (pageKey === 'admin-approvals') {{
+                        params.set('status', 'PENDING');
+                    }} else if (status) {{
+                        params.set('status', status);
+                    }}
+
+                    const response = await fetch(
+                        apiBase + '/api/v1/accounts/users/?' + params.toString(),
+                        {{ credentials: 'include' }}
+                    );
+                    let body = {{}};
+                    try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
+                    if (!response.ok) {{
+                        const detail = body.detail;
+                        const errors = detail && typeof detail === 'object' ? detail : body;
+                        const firstError = Object.values(errors).flat()[0];
+                        const fallback = 'User directory request failed (HTTP ' +
+                            response.status + ').';
+                        const message = (typeof detail === 'string' && detail) ||
+                            (firstError ? String(firstError) : fallback);
+                        return JSON.stringify({{
+                            status: 'error',
+                            message,
+                            user: {{
+                                id: user.id,
+                                full_name: user.full_name || '',
+                                phone: user.phone || '',
+                                role: user.role || '',
+                                account_status: user.status || ''
+                            }}
+                        }});
+                    }}
+                    if (!Array.isArray(body.results)) {{
+                        return JSON.stringify({{
+                            status: 'error',
+                            message: 'The user directory returned an unexpected response.'
+                        }});
+                    }}
+                    const user = await userReady;
+                    return JSON.stringify({{
+                        status: 'ok',
+                        user: {{
+                            id: user.id,
+                            full_name: user.full_name || '',
+                            phone: user.phone || '',
+                            role: user.role || '',
+                            account_status: user.status || '',
+                            impersonator
+                        }},
+                        results: body.results,
+                        count: Number(body.count || 0),
+                        has_next: Boolean(body.next)
+                    }});
+                }})();
+                dataPromise.catch(() => {{}});
                 const meResponse = await fetch(apiBase + '/api/v1/accounts/me/', {{ credentials: 'include' }});
                 if (!meResponse.ok) return JSON.stringify({{ status: 'anonymous' }});
                 const user = await meResponse.json();
@@ -1247,65 +1411,8 @@ class PortalState(rx.State):
                         account_status: user.status || ''
                     }});
                 }}
-
-                const params = new URLSearchParams({{
-                    page_size: '50',
-                    page: String(pageNumber)
-                }});
-                if (search) params.set('search', search);
-                if (role) params.set('role', role);
-                if (pageKey === 'admin-approvals') {{
-                    params.set('status', 'PENDING');
-                }} else if (status) {{
-                    params.set('status', status);
-                }}
-
-                const response = await fetch(
-                    apiBase + '/api/v1/accounts/users/?' + params.toString(),
-                    {{ credentials: 'include' }}
-                );
-                let body = {{}};
-                try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
-                if (!response.ok) {{
-                    const detail = body.detail;
-                    const errors = detail && typeof detail === 'object' ? detail : body;
-                    const firstError = Object.values(errors).flat()[0];
-                    const fallback = 'User directory request failed (HTTP ' +
-                        response.status + ').';
-                    const message = (typeof detail === 'string' && detail) ||
-                        (firstError ? String(firstError) : fallback);
-                    return JSON.stringify({{
-                        status: 'error',
-                        message,
-                        user: {{
-                            id: user.id,
-                            full_name: user.full_name || '',
-                            phone: user.phone || '',
-                            role: user.role || '',
-                            account_status: user.status || ''
-                        }}
-                    }});
-                }}
-                if (!Array.isArray(body.results)) {{
-                    return JSON.stringify({{
-                        status: 'error',
-                        message: 'The user directory returned an unexpected response.'
-                    }});
-                }}
-                return JSON.stringify({{
-                    status: 'ok',
-                    user: {{
-                        id: user.id,
-                        full_name: user.full_name || '',
-                        phone: user.phone || '',
-                        role: user.role || '',
-                        account_status: user.status || '',
-                        impersonator
-                    }},
-                    results: body.results,
-                    count: Number(body.count || 0),
-                    has_next: Boolean(body.next)
-                }});
+                resolveUser(user);
+                return await dataPromise;
             }} catch (error) {{
                 return JSON.stringify({{
                     status: 'error',
@@ -1314,16 +1421,22 @@ class PortalState(rx.State):
             }}
         }})()
         """
-        return rx.call_script(script, callback=PortalState.handle_admin_user_directory_result)
+        return rx.call_script(
+            self._with_epoch(script), callback=PortalState.handle_admin_user_directory_result
+        )
 
     @rx.event
     def handle_admin_user_directory_result(self, result: str):
-        self.admin_user_loading = False
-        self.loading = False
-        self.auth_checked = True
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
+            data = None
+        if data is not None and self._is_stale(data):
+            return
+        self.admin_user_loading = False
+        self.loading = False
+        self.auth_checked = True
+        if data is None:
             self.admin_user_error = "The user directory response could not be read."
             return
 
@@ -1904,11 +2017,15 @@ class PortalState(rx.State):
 
     @rx.event
     def handle_page_result(self, result: str):
-        self.loading = False
-        self.auth_checked = True
         try:
             data = json.loads(result)
         except json.JSONDecodeError:
+            data = None
+        if data is not None and self._is_stale(data):
+            return
+        self.loading = False
+        self.auth_checked = True
+        if data is None:
             self.error_message = "The API response could not be read."
             return
 
@@ -1968,6 +2085,9 @@ class PortalState(rx.State):
         user_id = int(data.get("id") or 0)
         if self.user_id and self.user_id != user_id:
             self._clear_data()
+        # Only called with a user the API has just confirmed.
+        self.auth_checked = True
+        self._session_confirmed_at = time.monotonic()
         self.authenticated = True
         self.user_id = user_id
         self.user_full_name = data.get("full_name", "")
@@ -1978,6 +2098,7 @@ class PortalState(rx.State):
             self.impersonator_name = data.get("impersonator") or ""
 
     def _clear_user(self):
+        self._session_confirmed_at = 0.0
         self.authenticated = False
         self.user_id = 0
         self.user_full_name = ""
@@ -2359,16 +2480,19 @@ class PortalState(rx.State):
             }}
         }})()
         """
-        return rx.call_script(script, callback=PortalState.handle_dashboard_metrics)
+        return rx.call_script(self._with_epoch(script), callback=PortalState.handle_dashboard_metrics)
 
     @rx.event
     def handle_dashboard_metrics(self, result: str):
-        self.dashboard_loading = False
         try:
             payload = json.loads(result)
         except json.JSONDecodeError:
+            self.dashboard_loading = False
             self.dashboard_error = "The dashboard response could not be read."
             return
+        if self._is_stale(payload):
+            return
+        self.dashboard_loading = False
         if payload.get("status") != "ok":
             # Keep the last good figures visible, but say they could not be refreshed.
             self.dashboard_error = payload.get("message", "The dashboard could not be refreshed.")
@@ -2433,7 +2557,7 @@ class PortalState(rx.State):
             }}
         }})()
         """
-        return rx.call_script(script, callback=PortalState.handle_notifications)
+        return rx.call_script(self._with_epoch(script), callback=PortalState.handle_notifications)
 
     @rx.event
     def handle_notifications(self, result: str):
@@ -2441,6 +2565,8 @@ class PortalState(rx.State):
             data = json.loads(result)
         except json.JSONDecodeError:
             self.notifications_error = "Notifications could not be read."
+            return
+        if self._is_stale(data):
             return
         if data.get("status") != "ok":
             self.notifications_error = data.get("message", "Notifications could not be loaded.")

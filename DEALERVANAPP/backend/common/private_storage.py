@@ -10,11 +10,16 @@ from django.utils.deconstruct import deconstructible
 class PrivateDocumentStorage(FileSystemStorage):
     def __init__(self):
         super().__init__(location=None, base_url=None)
-        self.legacy_storage = FileSystemStorage(location=settings.MEDIA_ROOT, base_url=None)
 
     @property
     def location(self):
         return str(Path(settings.PRIVATE_MEDIA_ROOT))
+
+    @property
+    def legacy_storage(self):
+        # Resolved on each use so MEDIA_ROOT changes (e.g. override_settings in
+        # tests) are honoured instead of being fixed at import time.
+        return FileSystemStorage(location=settings.MEDIA_ROOT, base_url=None)
 
     def _private_exists(self, name):
         return os.path.lexists(super().path(name))

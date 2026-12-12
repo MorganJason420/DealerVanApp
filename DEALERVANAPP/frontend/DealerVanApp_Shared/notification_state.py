@@ -2,7 +2,7 @@ import json
 
 import reflex as rx
 
-from .portal_state import API_BASE, CSRF_URL
+from .portal_state import API_BASE, CSRF_URL, PortalState
 
 NOTIFICATIONS_URL = f"{API_BASE}/api/v1/notifications/"
 
@@ -50,46 +50,51 @@ class NotificationState(rx.State):
                 return data;
             }};
             try {{
+                // Start loading the data while the session is checked.
+                const dataPromise = (async () => {{
+                    const params = new URLSearchParams({{
+                        page_size: '50',
+                        page: String({json.dumps(self.page_number)})
+                    }});
+                    if ({json.dumps(self.search.strip())}) {{
+                        params.set('search', {json.dumps(self.search.strip())});
+                    }}
+                    if ({json.dumps(self.read_filter)} !== 'All') {{
+                        params.set('is_read', {json.dumps(self.read_filter)} === 'Read' ? 'true' : 'false');
+                    }}
+                    const result = await fetchJson('/api/v1/notifications/?' + params.toString());
+                    const rows = (Array.isArray(result.results) ? result.results : []).map((item) => {{
+                        const delivery = (item.deliveries || []).map((entry) =>
+                            entry.channel + ': ' + (entry.delivered_at || 'pending') +
+                            (entry.retry_count ? ' · retries ' + entry.retry_count : '') +
+                            (entry.last_error ? ' · ' + entry.last_error : '')
+                        ).join(' | ');
+                        return [
+                            String(item.id), item.title || '', item.body || '',
+                            item.created_at || '', item.is_read ? 'READ' : 'UNREAD',
+                            item.read_at || '', delivery
+                        ];
+                    }});
+                    let users = [];
+                    if ({json.dumps(page_key)} === 'admin-notifications') {{
+                        const userResult = await fetchJson('/api/v1/accounts/users/?status=ACTIVE&page_size=100');
+                        users = (Array.isArray(userResult.results) ? userResult.results : []).map((item) =>
+                            String(item.id) + ' - ' + item.full_name + ' (' + item.phone + ') · ' + item.role
+                        );
+                    }}
+                    return JSON.stringify({{
+                        status: 'ok',
+                        rows,
+                        users,
+                        count: Number(result.count || 0),
+                        has_next: Boolean(result.next)
+                    }});
+                }})();
+                dataPromise.catch(() => {{}});
                 const user = await fetchJson('/api/v1/accounts/me/');
                 if (user.status !== 'ACTIVE') return JSON.stringify({{ status: 'inactive' }});
                 if (user.role !== {json.dumps(role)}) return JSON.stringify({{ status: 'forbidden' }});
-                const params = new URLSearchParams({{
-                    page_size: '50',
-                    page: String({json.dumps(self.page_number)})
-                }});
-                if ({json.dumps(self.search.strip())}) {{
-                    params.set('search', {json.dumps(self.search.strip())});
-                }}
-                if ({json.dumps(self.read_filter)} !== 'All') {{
-                    params.set('is_read', {json.dumps(self.read_filter)} === 'Read' ? 'true' : 'false');
-                }}
-                const result = await fetchJson('/api/v1/notifications/?' + params.toString());
-                const rows = (Array.isArray(result.results) ? result.results : []).map((item) => {{
-                    const delivery = (item.deliveries || []).map((entry) =>
-                        entry.channel + ': ' + (entry.delivered_at || 'pending') +
-                        (entry.retry_count ? ' · retries ' + entry.retry_count : '') +
-                        (entry.last_error ? ' · ' + entry.last_error : '')
-                    ).join(' | ');
-                    return [
-                        String(item.id), item.title || '', item.body || '',
-                        item.created_at || '', item.is_read ? 'READ' : 'UNREAD',
-                        item.read_at || '', delivery
-                    ];
-                }});
-                let users = [];
-                if ({json.dumps(page_key)} === 'admin-notifications') {{
-                    const userResult = await fetchJson('/api/v1/accounts/users/?status=ACTIVE&page_size=100');
-                    users = (Array.isArray(userResult.results) ? userResult.results : []).map((item) =>
-                        String(item.id) + ' - ' + item.full_name + ' (' + item.phone + ') · ' + item.role
-                    );
-                }}
-                return JSON.stringify({{
-                    status: 'ok',
-                    rows,
-                    users,
-                    count: Number(result.count || 0),
-                    has_next: Boolean(result.next)
-                }});
+                return await dataPromise;
             }} catch (error) {{
                 return JSON.stringify({{ status: 'error', message: error.message }});
             }}
@@ -107,7 +112,8 @@ class NotificationState(rx.State):
             return
         if data.get("status") in ("inactive", "anonymous"):
             self.error = "Your active account session is required."
-            return
+            # Let the portal confirm the session and show the sign-in screen.
+            return PortalState.recheck_session
         if data.get("status") == "forbidden":
             self.error = "Notifications are available only to the signed-in role."
             return
