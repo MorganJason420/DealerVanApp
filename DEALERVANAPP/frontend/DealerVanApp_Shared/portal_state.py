@@ -252,16 +252,10 @@ PAGE_SPECS = {
     },
     "admin-batches": {
         "route": "/admin/batches",
-        "title": "SIM batches",
-        "description": "Imported line batches.",
+        "title": "SIM boxes",
+        "description": "Boxes of SIM cards: who has them and how many are left.",
         "role": "ADMINISTRATOR",
-        "resources": {
-            "batches": {
-                "path": "/api/v1/lines/batches/",
-                "fields": ["id", "name", "reference", "created_at"],
-            }
-        },
-        "table_resource": "batches",
+        "resources": {},
         "note": "",
     },
     "admin-vehicles": {
@@ -490,8 +484,8 @@ PAGE_SPECS = {
     },
     "ambassador-lines": {
         "route": "/ambassador/lines",
-        "title": "My SIM lines",
-        "description": "SIM lines allocated to your account.",
+        "title": "My boxes & SIMs",
+        "description": "Your boxes, how many cards are left, and every SIM given to you.",
         "role": "BRAND_AMBASSADOR",
         "resources": {
             "lines": {
@@ -560,8 +554,8 @@ PAGE_SPECS = {
     },
     "ambassador-registration": {
         "route": "/ambassador/register-sim",
-        "title": "Register a SIM",
-        "description": "Register an allocated SIM line.",
+        "title": "Sell a SIM",
+        "description": "Scan the SIM, add the customer's name and phone, and mark it sold.",
         "role": "BRAND_AMBASSADOR",
         "resources": {},
         "note": "",
@@ -607,6 +601,14 @@ PAGE_SPECS = {
         },
         "table_resource": "incidents",
         "note": "The API scopes incident records to the reporting account. Incident creation is not wired into this frontend.",
+    },
+    "driver-batches": {
+        "route": "/driver/boxes",
+        "title": "Boxes to deliver",
+        "description": "SIM boxes you are delivering to Brand Ambassadors.",
+        "role": "DRIVER",
+        "resources": {},
+        "note": "",
     },
     "driver-vehicle": {
         "route": "/driver/vehicle",
@@ -1074,15 +1076,22 @@ class PortalState(rx.State):
             from .fleet_state import FleetState
 
             return FleetState.load_page(page_key, page_number)
+        if page_key in ("admin-batches", "driver-batches"):
+            from .batch_state import BoxState
+
+            return BoxState.load(page_key)
         if page_key in (
             "admin-lines",
-            "admin-batches",
             "ambassador-lines",
             "ambassador-registration",
         ):
+            from .batch_state import BoxState
             from .line_state import LineState
 
-            return LineState.load_page(page_key, page_number)
+            events = [LineState.load_page(page_key, page_number)]
+            if page_key != "admin-lines":
+                events.append(BoxState.load(page_key))
+            return events
         if page_key in ("admin-counties", "admin-organisation"):
             from .organisation_state import OrganisationState
 
@@ -2118,16 +2127,16 @@ class PortalState(rx.State):
                 add(
                     "warning", "package-open",
                     "No SIM lines in stock",
-                    "Import a batch before allocating more lines",
-                    "Import a batch", "/admin/batches",
+                    "Add a box of SIM cards before giving more out",
+                    "Add a box", "/admin/batches",
                 )
         elif self.user_role == "BRAND_AMBASSADOR":
             if m("lines_allocated"):
                 add(
                     "warning", "scan-line",
-                    self._plural(m("lines_allocated"), "SIM line to register", "SIM lines to register"),
-                    "Allocated to you and not yet registered to a customer",
-                    "Register a SIM", "/ambassador/register-sim",
+                    self._plural(m("lines_allocated"), "SIM card left to sell", "SIM cards left to sell"),
+                    "In your boxes and not yet sold to a customer",
+                    "Sell a SIM", "/ambassador/register-sim",
                 )
             if m("activities_today") == 0:
                 add(

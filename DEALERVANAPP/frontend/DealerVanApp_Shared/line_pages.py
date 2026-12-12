@@ -1,12 +1,13 @@
 import reflex as rx
 
+from .batch_pages import box_admin_page, my_boxes_panel
+from .batch_state import BoxState
 from .line_state import LineState
 
 LINE_COLUMNS = (
     "44px minmax(150px, 1fr) minmax(110px, .7fr) minmax(180px, 1.2fr) "
     "minmax(170px, 1.1fr) minmax(170px, 1.1fr) minmax(250px, 1.7fr)"
 )
-BATCH_COLUMNS = "minmax(180px, 1.3fr) minmax(160px, 1fr) minmax(210px, 1.6fr) minmax(120px, .8fr)"
 
 
 def _feedback() -> rx.Component:
@@ -38,6 +39,10 @@ def _feedback() -> rx.Component:
         align="stretch",
         spacing="2",
     )
+
+
+def _status_pill(row: rx.Var) -> rx.Component:
+    return rx.box(rx.text(row[7]), class_name="status-badge line-status line-status-" + row[2])
 
 
 def _line_row(row: rx.Var, page_key: str) -> rx.Component:
@@ -88,8 +93,8 @@ def _line_row(row: rx.Var, page_key: str) -> rx.Component:
                 ),
                 rx.text("—", class_name="table-cell"),
             ),
-            rx.text(row[1], class_name="table-cell"),
-            rx.text(row[2], class_name="table-cell"),
+            rx.text(row[1], class_name="table-cell serial-cell"),
+            _status_pill(row),
             rx.text(row[3], class_name="table-cell"),
             rx.text(row[4], class_name="table-cell"),
             rx.text(row[6], class_name="table-cell"),
@@ -99,14 +104,14 @@ def _line_row(row: rx.Var, page_key: str) -> rx.Component:
         )
 
     return rx.grid(
-        rx.text(row[1], class_name="table-cell"),
-        rx.text(row[2], class_name="table-cell"),
+        rx.text(row[1], class_name="table-cell serial-cell"),
+        _status_pill(row),
         rx.text(row[3], class_name="table-cell"),
         rx.text(row[5], class_name="table-cell"),
         rx.cond(
             row[2] == "ALLOCATED",
             rx.button(
-                "Register",
+                "Sell",
                 on_click=LineState.select_registration_line(row[1]),
                 class_name="secondary-button",
             ),
@@ -120,25 +125,27 @@ def _line_row(row: rx.Var, page_key: str) -> rx.Component:
 def _line_table(page_key: str) -> rx.Component:
     ambassador_page = page_key in ("ambassador-lines", "ambassador-registration")
     if ambassador_page:
-        headers = ["Serial number", "Status", "Batch", "Activated", "Action"]
+        headers = ["Serial number", "Status", "Box", "Sold on", ""]
         grid_columns = (
             "minmax(170px, 1fr) minmax(120px, .7fr) minmax(200px, 1.2fr) "
             "minmax(190px, 1.2fr) minmax(110px, .7fr)"
         )
     else:
-        headers = ["Select", "Serial number", "Status", "Batch", "Allocated to", "Updated", "Actions"]
+        headers = ["", "Serial number", "Status", "Box", "Allocated to", "Updated", "Actions"]
         grid_columns = LINE_COLUMNS
 
     return rx.box(
         rx.hstack(
             rx.input(
-                placeholder="Search serial number or batch",
+                placeholder="Search serial number or box",
                 value=LineState.search,
                 on_change=LineState.set_search,
                 class_name="search-input",
             ),
             rx.select(
-                ["All statuses", "IN_STOCK", "ALLOCATED", "REGISTERED", "DEACTIVATED"],
+                ["All statuses", "Not sold yet", "Sold"]
+                if ambassador_page
+                else ["All statuses", "In stock", "Allocated", "Sold", "Deactivated"],
                 value=LineState.status_filter,
                 on_change=LineState.set_status_filter,
                 class_name="admin-filter-select",
@@ -243,146 +250,13 @@ def _line_table(page_key: str) -> rx.Component:
     )
 
 
-def _batch_row(row: rx.Var) -> rx.Component:
-    return rx.grid(
-        rx.text(row[1], class_name="table-cell"),
-        rx.text(row[2], class_name="table-cell"),
-        rx.text(row[3], class_name="table-cell"),
-        rx.hstack(
-            rx.button(
-                "Edit",
-                on_click=LineState.edit_batch(row[0], row[1], row[2], row[3]),
-                class_name="secondary-button",
-            ),
-            align="center",
-        ),
-        grid_template_columns=BATCH_COLUMNS,
-        class_name="table-row",
-    )
-
-
-def _batch_page() -> rx.Component:
-    return rx.vstack(
-        _feedback(),
-        rx.box(
-            rx.vstack(
-                rx.heading(
-                    rx.cond(LineState.batch_edit_id == "", "Create SIM batch", "Edit SIM batch"),
-                    size="3",
-                ),
-                rx.input(
-                    id="line-batch-name",
-                    placeholder="Batch name",
-                    class_name="search-input",
-                ),
-                rx.input(
-                    id="line-batch-reference",
-                    placeholder="Batch reference",
-                    class_name="search-input",
-                ),
-                rx.text_area(
-                    id="line-batch-notes",
-                    placeholder="Optional notes",
-                    rows="3",
-                    class_name="search-input line-textarea",
-                ),
-                rx.hstack(
-                    rx.button(
-                        rx.cond(LineState.batch_edit_id == "", "Create batch", "Save changes"),
-                        on_click=LineState.create_batch,
-                        is_disabled=LineState.loading,
-                        class_name="primary-button",
-                    ),
-                    rx.button(
-                        "Clear",
-                        on_click=LineState.clear_batch_form,
-                        class_name="secondary-button",
-                    ),
-                    align="center",
-                    spacing="2",
-                ),
-                align="stretch",
-                spacing="3",
-            ),
-            class_name="content-panel line-form-panel",
-        ),
-        rx.box(
-            rx.hstack(
-                rx.input(
-                    placeholder="Search batch name or reference",
-                    value=LineState.search,
-                    on_change=LineState.set_search,
-                    class_name="search-input",
-                ),
-                rx.button(
-                    "Search",
-                    on_click=LineState.load_page("admin-batches", 1),
-                    is_disabled=LineState.loading,
-                    class_name="secondary-button",
-                ),
-                rx.button(
-                    "Refresh",
-                    on_click=LineState.load_page("admin-batches", 1),
-                    is_disabled=LineState.loading,
-                    class_name="secondary-button",
-                ),
-                align="center",
-                class_name="table-toolbar line-toolbar",
-            ),
-            rx.cond(
-                LineState.loading,
-                rx.box(
-                    rx.spinner(size="3"),
-                    rx.text("Loading SIM batches...", class_name="state-text"),
-                    class_name="state-panel",
-                ),
-                rx.cond(
-                    LineState.error != "",
-                    rx.box(
-                        rx.icon("circle-alert", size=20),
-                        rx.text(LineState.error, class_name="state-text"),
-                        class_name="state-panel state-error",
-                    ),
-                    rx.cond(
-                        (LineState.batches.length() == 0),
-                        rx.box(
-                            rx.icon("inbox", size=20),
-                            rx.text(                            "No SIM batches match this search.", class_name="state-text"),
-                            class_name="state-panel",
-                        ),
-                        rx.box(
-                            rx.vstack(
-                                rx.grid(
-                                    rx.text("Batch name", class_name="table-heading"),
-                                    rx.text("Reference", class_name="table-heading"),
-                                    rx.text("Notes", class_name="table-heading"),
-                                    rx.text("Actions", class_name="table-heading"),
-                                    grid_template_columns=BATCH_COLUMNS,
-                                    class_name="table-header",
-                                ),
-                                rx.foreach(LineState.batches, _batch_row),
-                                align="stretch",
-                                spacing="0",
-                                class_name="table-content",
-                            ),
-                            class_name="table-scroll",
-                        ),
-                    ),
-                ),
-            ),
-            class_name="content-panel",
-        ),
-        align="stretch",
-        spacing="4",
-    )
-
-
 def _batch_inventory_form() -> rx.Component:
     return rx.box(
         rx.vstack(
-            rx.heading("Add SIMs to a batch", size="3"),
+            rx.heading("Add loose SIMs to a box", size="3"),
             rx.text(
-                "Enter one serial per line, or separate serials with commas. Duplicate serials are rejected atomically.",
+                "For cards that aren't in a serial range. Enter one serial per line, or separate them with commas. "
+                "Nothing is added if any serial already exists.",
                 class_name="section-subtitle",
             ),
             rx.select(
@@ -574,80 +448,95 @@ def _allocation_history() -> rx.Component:
 
 def _ambassador_registration() -> rx.Component:
     return rx.vstack(
-        _feedback(),
         rx.box(
             rx.vstack(
-                rx.heading("Register an allocated SIM", size="3"),
-                rx.text(
-                    "Scan a supported QR or Code 128 barcode, or enter the serial manually.",
-                    class_name="section-subtitle",
-                ),
-                rx.hstack(
-                    rx.input(
-                        id="line-registration-serial",
-                        placeholder="SIM serial number",
-                        value=LineState.registration_serial,
-                        on_change=LineState.set_registration_serial,
-                        class_name="search-input",
-                    ),
-                    rx.cond(
-                        LineState.scanner_active,
-                        rx.button(
-                            "Stop scanner",
-                            on_click=LineState.stop_scanner,
-                            class_name="secondary-button",
+                rx.vstack(
+                    rx.text("SIM serial number", class_name="field-label"),
+                    rx.hstack(
+                        rx.input(
+                            id="line-registration-serial",
+                            placeholder="Scan or type the serial",
+                            value=LineState.registration_serial,
+                            on_change=LineState.set_registration_serial,
+                            input_mode="numeric",
+                            auto_complete="off",
+                            auto_focus=True,
+                            class_name="login-input serial-input",
                         ),
-                        rx.button(
-                            "Scan QR / Code 128",
-                            on_click=LineState.start_scanner,
-                            class_name="secondary-button",
+                        rx.cond(
+                            BoxState.scan_target == "sell",
+                            rx.button(
+                                rx.icon("x", size=16),
+                                "Stop",
+                                on_click=BoxState.stop_scan,
+                                class_name="secondary-button scan-button",
+                            ),
+                            rx.button(
+                                rx.icon("scan-barcode", size=16),
+                                "Scan",
+                                on_click=BoxState.start_scan("sell"),
+                                class_name="secondary-button scan-button",
+                            ),
                         ),
+                        spacing="2",
+                        width="100%",
                     ),
-                    align="center",
-                    class_name="line-scanner-toolbar",
+                    rx.box(id="box-scanner-preview", class_name="scanner-preview"),
+                    rx.cond(BoxState.scan_message != "", rx.text(BoxState.scan_message, class_name="field-hint")),
+                    spacing="1",
+                    align="stretch",
+                    width="100%",
                 ),
-                rx.box(id="line-scanner-preview", class_name="line-scanner-preview"),
+                rx.grid(
+                    rx.vstack(
+                        rx.text("Customer name", class_name="field-label"),
+                        rx.input(
+                            id="line-customer-name",
+                            placeholder="e.g. Wanjiru Kamau",
+                            auto_complete="off",
+                            class_name="login-input",
+                        ),
+                        spacing="1",
+                        align="stretch",
+                    ),
+                    rx.vstack(
+                        rx.text("Customer phone", class_name="field-label"),
+                        rx.input(
+                            id="line-customer-phone",
+                            placeholder="e.g. 0712 345 678",
+                            type="tel",
+                            auto_complete="off",
+                            class_name="login-input",
+                        ),
+                        spacing="1",
+                        align="stretch",
+                    ),
+                    columns=rx.breakpoints(initial="1", sm="2"),
+                    spacing="4",
+                    width="100%",
+                ),
+                rx.el.label(
+                    rx.el.input(type="checkbox", id="line-activation-confirmed", class_name="line-activation-checkbox"),
+                    rx.text("The SIM is activated and working", class_name="state-text"),
+                    class_name="activation-check",
+                ),
                 rx.cond(
-                    LineState.scanner_message != "",
-                    rx.text(LineState.scanner_message, class_name="note-text"),
-                ),
-                rx.input(
-                    id="line-customer-name",
-                    placeholder="Customer name (optional)",
-                    class_name="search-input",
-                ),
-                rx.input(
-                    id="line-customer-phone",
-                    placeholder="Customer phone (optional)",
-                    type="tel",
-                    class_name="search-input",
-                ),
-                rx.hstack(
-                    rx.input(
-                        type="checkbox",
-                        id="line-activation-confirmed",
-                        class_name="line-activation-checkbox",
-                    ),
-                    rx.text("I confirm the SIM has been activated.", class_name="state-text"),
-                    align="center",
-                    spacing="2",
+                    LineState.error != "",
+                    rx.box(rx.icon("circle-alert", size=17), rx.text(LineState.error), class_name="dialog-error"),
                 ),
                 rx.button(
-                    "Submit registration",
+                    rx.icon("badge-check", size=17),
+                    rx.cond(LineState.loading, "Saving…", "Mark as sold"),
                     on_click=LineState.submit_registration,
                     is_disabled=LineState.loading,
-                    class_name="primary-button",
+                    class_name="primary-button sell-button",
                 ),
                 align="stretch",
-                spacing="3",
+                spacing="4",
             ),
-            class_name="content-panel line-form-panel",
+            class_name="content-panel sell-panel",
         ),
-        rx.box(
-            rx.heading("Allocated SIMs", size="3"),
-            _line_table("ambassador-registration"),
-            class_name="content-panel line-form-panel",
-        ),
+        my_boxes_panel(),
         align="stretch",
         spacing="4",
     )
@@ -655,7 +544,9 @@ def _ambassador_registration() -> rx.Component:
 
 def line_management_page(page_key: str) -> rx.Component:
     if page_key == "admin-batches":
-        return _batch_page()
+        return box_admin_page()
+    if page_key == "ambassador-lines":
+        return rx.vstack(my_boxes_panel(), _line_table(page_key), align="stretch", spacing="4")
     if page_key == "ambassador-registration":
         return _ambassador_registration()
     if page_key == "admin-lines":
