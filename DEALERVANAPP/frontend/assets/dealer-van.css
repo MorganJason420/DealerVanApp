@@ -509,3 +509,82 @@ a.kpi-cell:hover { background: #f7f9fb; text-decoration: none; }
   .user-row .uc-hide { display: none; }
   .user-row .row-actions { grid-column: 1 / -1; justify-content: flex-start; padding-left: 46px; }
 }
+
+/* ===== SIM boxes =============================================================== */
+.box-page-head { margin-top: -8px; }
+.box-layout { display: grid; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.box-table-content { min-width: 920px; }
+.box-row { min-height: 72px; padding-top: 10px; padding-bottom: 10px; }
+.box-title { color: var(--ink); font-size: 14px; font-weight: 700; }
+.box-range, .serial-cell { font-variant-numeric: tabular-nums; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px !important; }
+.box-progress { height: 8px; overflow: hidden; border-radius: 4px; background: #e8eef4; }
+.box-progress-fill { height: 100%; min-width: 0; border-radius: 4px; background: var(--teal); transition: width .3s ease; }
+.box-left { color: var(--ink); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.box-sold { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.box-expiry { color: #34465b; font-size: 13px; white-space: nowrap; }
+.box-expiry-soon { color: #8a5a00; font-weight: 600; }
+.box-expiry-past { color: #b42318; font-weight: 600; }
+.holder-chip { max-width: 100%; color: var(--ink); font-size: 13px; font-weight: 600; }
+.holder-chip svg { flex: 0 0 auto; }
+.holder-warehouse { color: var(--muted); }
+.holder-driver svg { color: #8a5a00; }
+.holder-ambassador svg { color: var(--blue); }
+.holder-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.holder-sub { overflow: hidden; max-width: 100%; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.filter-chip { display: inline-flex; min-height: 34px; align-items: center; gap: 6px; padding: 0 10px 0 12px; border: 1px solid #b9d0ea; border-radius: 999px; background: #eef5fc; color: var(--navy); font-size: 13px; font-weight: 600; cursor: pointer; }
+
+/* Who has what */
+.who-panel { padding-bottom: 6px; }
+.who-head { padding: 16px 16px 10px; }
+.who-row { padding: 10px 16px; border-top: 1px solid #eef2f6; cursor: pointer; transition: background-color .15s ease; }
+.who-row:hover { background: #f7fafc; }
+.who-row-active { background: #eef5fc; box-shadow: inset 3px 0 0 var(--blue); }
+.who-icon { display: flex; width: 32px; height: 32px; flex: 0 0 32px; align-items: center; justify-content: center; border-radius: 50%; background: #e6eef7; color: var(--navy); }
+.who-icon-warehouse { background: #eef1f4; color: #52657a; }
+.who-name { overflow: hidden; max-width: 100%; color: var(--ink); font-size: 13.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.who-sub { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.who-count { color: var(--navy); font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.who-empty { padding: 14px 16px; border-top: 1px solid #eef2f6; color: var(--muted); font-size: 13px; }
+.empty-title { color: var(--ink); font-size: 14px; font-weight: 600; }
+.history-item { padding: 12px 0; border-top: 1px solid var(--line); }
+.history-item:first-child { border-top: 0; padding-top: 0; }
+
+/* Scanning */
+.serial-input { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; letter-spacing: .3px; }
+.scan-button { min-height: 46px !important; flex: 0 0 auto; }
+.scanner-preview { position: relative; width: 100%; overflow: hidden; border-radius: 10px; background: #101828; }
+.scanner-preview:empty { display: none; }
+.scanner-video { display: block; width: 100%; max-height: 300px; object-fit: cover; }
+.scanner-frame { position: absolute; top: 50%; left: 8%; right: 8%; height: 34%; border: 2px solid rgba(255, 255, 255, .9); border-radius: 8px; box-shadow: 0 0 0 999px rgba(16, 24, 40, .35); transform: translateY(-50%); pointer-events: none; }
+
+/* Cards: ambassador boxes, driver deliveries */
+.box-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; padding: 0 16px 16px; }
+.box-card-grid.flush { padding: 0; }
+.box-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
+.incoming-list { padding: 0 16px 16px; }
+.incoming-row { padding: 10px 12px; border: 1px dashed #c9d6e3; border-radius: 10px; background: #fbfcfd; }
+.incoming-row + .incoming-row { margin-top: 8px; }
+.deliver-to { padding: 10px 12px; border-radius: 8px; background: #f4f8fb; }
+.deliver-button, .sell-button { width: 100%; gap: 8px; min-height: 46px !important; }
+
+/* Sell a SIM */
+.sell-panel { padding: 20px; max-width: 720px; overflow: visible; }
+.activation-check { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfd; cursor: pointer; }
+.line-status { font-size: 12px; }
+.line-status-IN_STOCK { background: #eef1f4; color: #3d5068; }
+.line-status-ALLOCATED { background: #e8f1fb; color: #1d4f8a; }
+.line-status-REGISTERED { background: #e7f6ee; color: #17653e; }
+.line-status-DEACTIVATED { background: #f2f4f7; color: #5d6b7c; }
+
+@media (max-width: 1560px) {
+  .box-layout { grid-template-columns: 1fr; }
+  .who-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); border-top: 1px solid #eef2f6; }
+  .who-list .who-row { border-top: 0; border-right: 1px solid #eef2f6; border-bottom: 1px solid #eef2f6; }
+  .who-list .who-empty { border-top: 0; }
+}
+@media (max-width: 640px) {
+  .box-page-head { margin-top: 0; }
+  .box-page-head .primary-button { width: 100%; }
+  .box-card-grid { grid-template-columns: 1fr; }
+  .sell-panel { padding: 16px; }
+}

@@ -1,5 +1,6 @@
 import reflex as rx
 
+from .batch_pages import driver_boxes_page
 from .document_pages import document_management_page
 from .expense_pages import expense_management_page
 from .fleet_pages import fleet_management_page
@@ -27,7 +28,7 @@ ADMIN_NAV = [
         "Operations",
         [
             ("SIM inventory", "/admin/lines", "admin-lines", "card-sim"),
-            ("SIM batches", "/admin/batches", "admin-batches", "layers"),
+            ("SIM boxes", "/admin/batches", "admin-batches", "package"),
             ("Vehicles", "/admin/vehicles", "admin-vehicles", "truck"),
             ("Maintenance", "/admin/maintenance", "admin-maintenance", "wrench"),
             ("Compliance", "/admin/compliance", "admin-compliance", "shield-check"),
@@ -68,8 +69,8 @@ AMBASSADOR_NAV = [
     (
         "Field operations",
         [
-            ("My SIM lines", "/ambassador/lines", "ambassador-lines", "card-sim"),
-            ("Register a SIM", "/ambassador/register-sim", "ambassador-registration", "scan-line"),
+            ("My boxes & SIMs", "/ambassador/lines", "ambassador-lines", "card-sim"),
+            ("Sell a SIM", "/ambassador/register-sim", "ambassador-registration", "scan-line"),
             ("Field activities", "/ambassador/activities", "ambassador-activities", "clipboard-list"),
             ("Daily summary", "/ambassador/summary", "ambassador-summary", "calendar-days"),
             ("Notifications", "/ambassador/notifications", "ambassador-notifications", "bell"),
@@ -90,6 +91,7 @@ DRIVER_NAV = [
         "Field operations",
         [
             ("Assigned trips", "/driver/trips", "driver-trips", "route"),
+            ("Boxes to deliver", "/driver/boxes", "driver-batches", "package"),
             ("Assigned vehicle", "/driver/vehicle", "driver-vehicle", "truck"),
             ("My incidents", "/driver/incidents", "driver-incidents", "triangle-alert"),
             ("Notifications", "/driver/notifications", "driver-notifications", "bell"),
@@ -121,19 +123,20 @@ QUICK_ACTIONS = {
     "ADMINISTRATOR": [
         ("Approve accounts", "Review new sign-ups", "/admin/approvals", "user-round-check"),
         ("Schedule a trip", "Assign a driver and vehicle", "/admin/trips", "route"),
-        ("Import SIM batch", "Add lines to stock", "/admin/batches", "package-plus"),
+        ("Add a SIM box", "Scan the label to add stock", "/admin/batches", "package-plus"),
         ("Add a vehicle", "Register a fleet vehicle", "/admin/vehicles", "truck"),
         ("Record an expense", "Fuel, airtime and more", "/admin/expenses", "receipt"),
         ("Send a notification", "Message your team", "/admin/notifications", "send"),
     ],
     "BRAND_AMBASSADOR": [
-        ("Register a SIM", "Scan and register a line", "/ambassador/register-sim", "scan-line"),
+        ("Sell a SIM", "Scan, add the customer, mark sold", "/ambassador/register-sim", "scan-line"),
         ("Log field activity", "Visits and distributions", "/ambassador/activities", "clipboard-pen"),
         ("My SIM lines", "Everything allocated to you", "/ambassador/lines", "card-sim"),
         ("Daily summary", "Today's totals", "/ambassador/summary", "calendar-days"),
     ],
     "DRIVER": [
         ("My trips", "Start, update or complete", "/driver/trips", "route"),
+        ("Boxes to deliver", "SIM boxes for ambassadors", "/driver/boxes", "package"),
         ("Report an incident", "Breakdowns, accidents, damage", "/driver/incidents", "triangle-alert"),
         ("My vehicle", "Details and service status", "/driver/vehicle", "truck"),
     ],
@@ -914,6 +917,8 @@ def _page_body(page_key: str) -> rx.Component:
         content = [admin_user_management(page_key)]
     elif page_key in ("admin-counties", "admin-organisation"):
         content = [organisation_management_page(page_key)]
+    elif page_key == "driver-batches":
+        content = [driver_boxes_page()]
     elif page_key in (
         "admin-lines",
         "admin-batches",
