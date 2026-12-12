@@ -409,3 +409,245 @@ class AdministratorAccountApiTests(TestCase):
         )
         self.assertNotIn("password", str(event.before).lower())
         self.assertNotIn("password", str(event.after).lower())
+
+
+
+class LogoutTests(TestCase):
+    """Logout must always end the session, even from the cross-origin frontend."""
+
+    FRONTEND = "https://dealervan-frontend.example.com"
+
+    def setUp(self):
+        User.objects.create_user(
+            phone="+254700000501",
+            password="SecurePassword123!",
+            full_name="Logout Tester",
+            role=User.Role.DRIVER,
+            status=User.Status.ACTIVE,
+        )
+        self.client = APIClient(enforce_csrf_checks=True)
+        self.headers = {"HTTP_ORIGIN": self.FRONTEND, "secure": True}
+
+    def _login(self):
+        token = self.client.get("/api/v1/accounts/csrf-token/", secure=True).data["csrfToken"]
+        response = self.client.post(
+            "/api/v1/accounts/login/",
+            {"phone": "+254700000501", "password": "SecurePassword123!"},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/accounts/me/", secure=True).status_code, 200)
+
+    def test_logout_with_csrf_token_ends_session(self):
+        with self.settings(CSRF_TRUSTED_ORIGINS=[self.FRONTEND]):
+            self._login()
+            token = self.client.get("/api/v1/accounts/csrf-token/", secure=True).data["csrfToken"]
+            response = self.client.post("/api/v1/accounts/logout/", HTTP_X_CSRFTOKEN=token, **self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/accounts/me/", secure=True).status_code, 403)
+
+    def test_logout_succeeds_even_when_csrf_check_would_fail(self):
+        with self.settings(CSRF_TRUSTED_ORIGINS=[self.FRONTEND]):
+            self._login()
+        with self.settings(CSRF_TRUSTED_ORIGINS=[]):
+            response = self.client.post("/api/v1/accounts/logout/", HTTP_X_CSRFTOKEN="stale", **self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/accounts/me/", secure=True).status_code, 403)
+
+    def test_logout_with_expired_session_succeeds(self):
+        response = self.client.post("/api/v1/accounts/logout/", **self.headers)
+        self.assertEqual(response.status_code, 200)
+
+
+class AdministratorUserToolsTests(TestCase):
+    """Reset links, signing in as a user, and deleting users."""
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            phone="+254700000100",
+            password="AdminPassword123!",
+            full_name="Ada Admin",
+            role=User.Role.ADMINISTRATOR,
+            status=User.Status.ACTIVE,
+        )
+        self.driver = User.objects.create_user(
+            phone="+254700000101",
+            password="DriverPassword123!",
+            full_name="Dan Driver",
+            role=User.Role.DRIVER,
+            status=User.Status.ACTIVE,
+        )
+        self.client = APIClient()
+        self.assertTrue(self.client.login(phone=self.admin.phone, password="AdminPassword123!"))
+
+    # ----- Reset links ---------------------------------------------------------
+
+    def _reset_link(self, user):
+        response = self.client.post(f"/api/v1/accounts/users/{user.pk}/reset-link/")
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_reset_link_lets_the_user_choose_a_new_password_once(self):
+        link = self._reset_link(self.driver)
+        self.assertEqual(link["expires_in_hours"], 24)
+        anonymous = APIClient()
+
+        verify = anonymous.post(
+            "/api/v1/accounts/password/reset/verify/",
+            {"uid": link["uid"], "token": link["token"]},
+            format="json",
+        )
+        self.assertEqual(verify.status_code, 200)
+        self.assertEqual(verify.json()["first_name"], "Dan")
+
+        payload = {
+            "uid": link["uid"],
+            "token": link["token"],
+            "password": "BrandNewPass456!",
+            "password_confirmation": "BrandNewPass456!",
+        }
+        confirm = anonymous.post("/api/v1/accounts/password/reset/confirm/", payload, format="json")
+        self.assertEqual(confirm.status_code, 200)
+        self.driver.refresh_from_db()
+        self.assertTrue(self.driver.check_password("BrandNewPass456!"))
+
+        reused = anonymous.post("/api/v1/accounts/password/reset/confirm/", payload, format="json")
+        self.assertEqual(reused.status_code, 400)
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                action="ACCOUNT_PASSWORD_RESET_LINK_CREATED", target_id=str(self.driver.pk)
+            ).exists()
+        )
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                action="ACCOUNT_PASSWORD_RESET_BY_LINK", target_id=str(self.driver.pk)
+            ).exists()
+        )
+
+    def test_reset_link_rejects_a_bad_token_and_mismatched_passwords(self):
+        link = self._reset_link(self.driver)
+        anonymous = APIClient()
+        bad = anonymous.post(
+            "/api/v1/accounts/password/reset/verify/",
+            {"uid": link["uid"], "token": "nope"},
+            format="json",
+        )
+        self.assertEqual(bad.status_code, 400)
+        mismatch = anonymous.post(
+            "/api/v1/accounts/password/reset/confirm/",
+            {
+                "uid": link["uid"],
+                "token": link["token"],
+                "password": "BrandNewPass456!",
+                "password_confirmation": "Different456!",
+            },
+            format="json",
+        )
+        self.assertEqual(mismatch.status_code, 400)
+        self.driver.refresh_from_db()
+        self.assertTrue(self.driver.check_password("DriverPassword123!"))
+
+    def test_reset_link_is_for_administrators_only_and_not_for_self(self):
+        self.assertEqual(
+            self.client.post(f"/api/v1/accounts/users/{self.admin.pk}/reset-link/").status_code,
+            400,
+        )
+        driver_client = APIClient()
+        driver_client.login(phone=self.driver.phone, password="DriverPassword123!")
+        self.assertEqual(
+            driver_client.post(f"/api/v1/accounts/users/{self.admin.pk}/reset-link/").status_code,
+            403,
+        )
+
+    # ----- Sign in as ----------------------------------------------------------
+
+    def test_administrator_can_sign_in_as_a_user_and_return(self):
+        response = self.client.post(f"/api/v1/accounts/users/{self.driver.pk}/impersonate/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["impersonator"]["id"], self.admin.pk)
+
+        me = self.client.get("/api/v1/accounts/me/").json()
+        self.assertEqual(me["id"], self.driver.pk)
+        self.assertEqual(me["impersonator"]["full_name"], "Ada Admin")
+        self.driver.refresh_from_db()
+        self.assertIsNone(self.driver.last_login)
+
+        # Admin-only endpoints are closed while acting as the driver.
+        self.assertEqual(self.client.get("/api/v1/accounts/users/").status_code, 403)
+        # The driver's password can't be changed by the Administrator from here.
+        change = self.client.post(
+            "/api/v1/accounts/password/change/",
+            {
+                "current_password": "DriverPassword123!",
+                "new_password": "Whatever12345!",
+                "confirmation": "Whatever12345!",
+            },
+            format="json",
+        )
+        self.assertEqual(change.status_code, 403)
+
+        back = self.client.post("/api/v1/accounts/impersonate/stop/")
+        self.assertEqual(back.status_code, 200)
+        me = self.client.get("/api/v1/accounts/me/").json()
+        self.assertEqual(me["id"], self.admin.pk)
+        self.assertIsNone(me["impersonator"])
+        actions = set(
+            AuditEvent.objects.filter(target_id=str(self.driver.pk)).values_list("action", flat=True)
+        )
+        self.assertIn("ACCOUNT_IMPERSONATION_STARTED", actions)
+        self.assertIn("ACCOUNT_IMPERSONATION_ENDED", actions)
+
+    def test_cannot_sign_in_as_administrators_or_inactive_accounts(self):
+        other_admin = User.objects.create_user(
+            phone="+254700000102",
+            password="AdminPassword123!",
+            full_name="Other Admin",
+            role=User.Role.ADMINISTRATOR,
+            status=User.Status.ACTIVE,
+        )
+        self.assertEqual(
+            self.client.post(f"/api/v1/accounts/users/{other_admin.pk}/impersonate/").status_code,
+            400,
+        )
+        self.driver.status = User.Status.SUSPENDED
+        self.driver.save(update_fields=["status"])
+        self.assertEqual(
+            self.client.post(f"/api/v1/accounts/users/{self.driver.pk}/impersonate/").status_code,
+            400,
+        )
+
+    def test_stop_without_impersonating_is_rejected(self):
+        self.assertEqual(self.client.post("/api/v1/accounts/impersonate/stop/").status_code, 400)
+
+    # ----- Delete --------------------------------------------------------------
+
+    def test_administrator_can_delete_a_user_without_records(self):
+        response = self.client.delete(f"/api/v1/accounts/users/{self.driver.pk}/")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(User.objects.filter(pk=self.driver.pk).exists())
+        event = AuditEvent.objects.get(action="ACCOUNT_DELETED", target_id=str(self.driver.pk))
+        self.assertEqual(event.before["full_name"], "Dan Driver")
+
+    def test_delete_is_refused_when_the_user_has_records(self):
+        ambassador = User.objects.create_user(
+            phone="+254700000103",
+            password="AmbPassword123!",
+            full_name="Amy Ambassador",
+            role=User.Role.BRAND_AMBASSADOR,
+            status=User.Status.ACTIVE,
+        )
+        county = County.objects.create(name="Nairobi", code="NBI")
+        outlet = Outlet.objects.create(county=county, name="Central", code="CEN")
+        BrandAmbassadorAssignment.objects.create(
+            ambassador=ambassador, outlet=outlet, effective_from="2026-01-01"
+        )
+        response = self.client.delete(f"/api/v1/accounts/users/{ambassador.pk}/")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Deactivate", response.json()["detail"])
+        self.assertTrue(User.objects.filter(pk=ambassador.pk).exists())
+
+    def test_cannot_delete_yourself(self):
+        self.assertEqual(self.client.delete(f"/api/v1/accounts/users/{self.admin.pk}/").status_code, 400)
+        self.assertTrue(User.objects.filter(pk=self.admin.pk).exists())

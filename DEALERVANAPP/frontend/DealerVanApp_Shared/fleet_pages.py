@@ -64,7 +64,7 @@ def _table(
                 class_name="state-panel state-error",
             ),
             rx.cond(
-                rows == [],
+                (rows.length() == 0),
                 rx.box(
                     rx.icon("inbox", size=20),
                     rx.text(empty_message, class_name="state-text"),
@@ -446,7 +446,7 @@ def _maintenance_form() -> rx.Component:
             rx.button(
                 "Save maintenance record",
                 on_click=FleetState.create_maintenance,
-                is_disabled=FleetState.loading | (FleetState.vehicle_options == []),
+                is_disabled=FleetState.loading | (FleetState.vehicle_options.length() == 0),
                 class_name="primary-button",
             ),
             align="stretch",
@@ -512,7 +512,7 @@ def _compliance_form() -> rx.Component:
             rx.button(
                 "Save compliance record",
                 on_click=FleetState.create_compliance,
-                is_disabled=FleetState.loading | (FleetState.vehicle_options == []),
+                is_disabled=FleetState.loading | (FleetState.vehicle_options.length() == 0),
                 class_name="primary-button",
             ),
             align="stretch",

@@ -1,6 +1,11 @@
 import json
 import os
+import re
 import time
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from urllib.parse import quote, urlencode
+from zoneinfo import ZoneInfo
 
 import reflex as rx
 
@@ -11,6 +16,159 @@ SESSION_RECHECK_SECONDS = 60
 CSRF_URL = f"{API_BASE}/api/v1/accounts/csrf-token/"
 LOGIN_URL = f"{API_BASE}/api/v1/accounts/login/"
 LOGOUT_URL = f"{API_BASE}/api/v1/accounts/logout/"
+
+DASHBOARD_PAGES = ("admin-dashboard", "ambassador-dashboard", "driver-dashboard")
+NOTIFICATIONS_URL = f"{API_BASE}/api/v1/notifications/"
+DASHBOARD_URL = f"{API_BASE}/api/v1/reports/dashboard/"
+NAIROBI = ZoneInfo("Africa/Nairobi")
+
+_ENUM_VALUE = re.compile(r"^[A-Z]+(_[A-Z]+)*$")
+_ISO_DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _readable_cell(value: str) -> str:
+    """Turn API codes and ISO timestamps into text people read easily.
+
+    ACTION_REQUIRED -> Action required, 2026-12-11T23:00:53+03:00 -> 11 Dec 2026, 23:00.
+    Serial numbers, references and plates are left alone.
+    """
+    if not isinstance(value, str):
+        return value
+    if _ENUM_VALUE.match(value) and len(value) > 3:
+        return value.replace("_", " ").capitalize()
+    if _ISO_DATETIME.match(value):
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+        if moment.tzinfo is not None:
+            moment = moment.astimezone(NAIROBI)
+        return moment.strftime("%-d %b %Y, %H:%M")
+    if _ISO_DATE.match(value):
+        try:
+            return datetime.fromisoformat(value).strftime("%-d %b %Y")
+        except ValueError:
+            return value
+    return value
+
+
+def _api_write_script(method: str, url: str, body: str = "null", before: str = "") -> str:
+    """JavaScript that sends a CSRF-protected request and returns {status, data|message}.
+
+    `body` is a JavaScript expression; `before` runs first and may return early.
+    """
+    return f"""
+    (async () => {{
+        try {{
+            {before}
+            const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
+            if (!csrfResponse.ok) {{
+                return JSON.stringify({{ status: 'error', message: 'Could not start a secure request. Refresh and try again.' }});
+            }}
+            const csrf = await csrfResponse.json();
+            const payload = {body};
+            const response = await fetch({json.dumps(url)}, {{
+                method: {json.dumps(method)},
+                credentials: 'include',
+                headers: {{ 'Content-Type': 'application/json', 'X-CSRFToken': csrf.csrfToken }},
+                body: payload === null ? undefined : JSON.stringify(payload)
+            }});
+            let data = {{}};
+            try {{ data = await response.json(); }} catch (error) {{ data = {{}}; }}
+            if (!response.ok) {{
+                const detail = data.detail;
+                const messages = detail && typeof detail === 'object'
+                    ? Object.values(detail).flat(Infinity)
+                    : Object.values(data).flat(Infinity).filter((item) => typeof item === 'string');
+                return JSON.stringify({{
+                    status: 'error',
+                    http: response.status,
+                    message: (typeof detail === 'string' && detail) ||
+                        (messages.length ? String(messages[0]) : 'Request failed (HTTP ' + response.status + ').')
+                }});
+            }}
+            return JSON.stringify({{ status: 'ok', data }});
+        }} catch (error) {{
+            return JSON.stringify({{ status: 'error', message: 'Could not reach the server. Check your connection and try again.' }});
+        }}
+    }})()
+    """
+
+
+USER_ROLE_LABELS = {
+    "ADMINISTRATOR": "Administrator",
+    "BRAND_AMBASSADOR": "Brand Ambassador",
+    "DRIVER": "Driver",
+}
+USER_STATUS_LABELS = {
+    "PENDING": "Pending",
+    "ACTIVE": "Active",
+    "SUSPENDED": "Suspended",
+    "DEACTIVATED": "Deactivated",
+    "REJECTED": "Rejected",
+}
+ROLE_FILTER_OPTIONS = ["All roles", *USER_ROLE_LABELS.values()]
+STATUS_FILTER_OPTIONS = ["All statuses", *USER_STATUS_LABELS.values()]
+ACCOUNT_HISTORY_LABELS = {
+    "ACCOUNT_REGISTERED": "Registered",
+    "ACCOUNT_CREATED_BY_ADMIN": "Account created",
+    "ACCOUNT_APPROVE": "Approved",
+    "ACCOUNT_REJECT": "Rejected",
+    "ACCOUNT_SUSPEND": "Suspended",
+    "ACCOUNT_REACTIVATE": "Reactivated",
+    "ACCOUNT_DEACTIVATE": "Deactivated",
+    "ACCOUNT_PASSWORD_CHANGED": "Changed their password",
+    "ACCOUNT_PASSWORD_RESET_BY_ADMIN": "Temporary password set",
+    "ACCOUNT_PASSWORD_RESET_LINK_CREATED": "Password reset link created",
+    "ACCOUNT_PASSWORD_RESET_BY_LINK": "Password reset with a link",
+    "ACCOUNT_IMPERSONATION_STARTED": "Administrator signed in as this user",
+    "ACCOUNT_IMPERSONATION_ENDED": "Administrator signed out of this user",
+}
+
+# What each account action dialog says: title, explanation, confirm label, destructive?
+USER_ACTION_COPY = {
+    "approve": ("Approve {name}?", "They can sign in straight away as a {role}.", "Approve", False),
+    "reject": ("Reject {name}?", "They won't be able to sign in. You can reactivate them later.", "Reject", True),
+    "suspend": ("Suspend {name}?", "They are signed out and can't sign in until reactivated.", "Suspend", True),
+    "deactivate": (
+        "Deactivate {name}?",
+        "Use this when someone leaves. Their records stay intact and you can reactivate them later.",
+        "Deactivate",
+        True,
+    ),
+    "reactivate": ("Reactivate {name}?", "They can sign in again as a {role}.", "Reactivate", False),
+    "impersonate": (
+        "Log in as {name}?",
+        (
+            "You'll see DealerVan exactly as this {role} does, and anything you do is done as them. "
+            "This is recorded in the audit log. Use the banner at the top to return to your account."
+        ),
+        "Log in as user",
+        False,
+    ),
+    "delete": (
+        "Delete {name}?",
+        (
+            "This permanently removes the account. Users linked to SIM lines, trips, expenses or "
+            "other records can't be deleted; deactivate them instead."
+        ),
+        "Delete user",
+        True,
+    ),
+}
+
+
+def _initials(name: str) -> str:
+    parts = [part for part in (name or "").replace("_", " ").split() if part]
+    return "".join(part[0] for part in parts[:2]).upper() or "?"
+
+
+ROLE_PREFIX = {
+    "ADMINISTRATOR": "/admin",
+    "BRAND_AMBASSADOR": "/ambassador",
+    "DRIVER": "/driver",
+}
 
 ROLE_HOME = {
     "ADMINISTRATOR": "/admin",
@@ -25,21 +183,13 @@ PAGE_SPECS = {
         "description": "Live operational indicators from the reporting and operations APIs.",
         "role": "ADMINISTRATOR",
         "resources": {
-            "users": {"path": "/api/v1/reports/?report=users", "fields": ["role", "count"]},
-            "lines": {"path": "/api/v1/reports/?report=lines", "fields": ["status", "count"]},
-            "trips": {"path": "/api/v1/reports/?report=trips", "fields": ["status", "count"]},
-            "expenses": {"path": "/api/v1/reports/?report=expenses", "fields": ["category", "total"]},
-            "vehicles": {
-                "path": "/api/v1/fleet/vehicles/",
-                "fields": ["registration_number", "status"],
-            },
             "incidents": {
                 "path": "/api/v1/fleet/incidents/",
                 "fields": ["id", "incident_type", "status", "location", "occurred_at"],
             },
         },
         "table_resource": "incidents",
-        "note": "The current APIs do not expose account-status breakdowns, assignment summaries, or recent administrative activity.",
+        "note": "",
     },
     "admin-users": {
         "route": "/admin/users",
@@ -105,16 +255,10 @@ PAGE_SPECS = {
     },
     "admin-batches": {
         "route": "/admin/batches",
-        "title": "SIM batches",
-        "description": "Imported line batches.",
+        "title": "SIM boxes",
+        "description": "Boxes of SIM cards: who has them and how many are left.",
         "role": "ADMINISTRATOR",
-        "resources": {
-            "batches": {
-                "path": "/api/v1/lines/batches/",
-                "fields": ["id", "name", "reference", "created_at"],
-            }
-        },
-        "table_resource": "batches",
+        "resources": {},
         "note": "",
     },
     "admin-vehicles": {
@@ -229,6 +373,13 @@ PAGE_SPECS = {
         "table_resource": "notifications",
         "note": "",
     },
+    "admin-settings": {
+        "route": "/admin/settings",
+        "title": "Settings",
+        "description": "Your profile, security and notification preferences.",
+        "role": "ADMINISTRATOR",
+        "resources": {},
+    },
     "admin-password": {
         "route": "/admin/password",
         "title": "Change password",
@@ -330,22 +481,14 @@ PAGE_SPECS = {
                 "path": "/api/v1/lines/",
                 "fields": ["id", "serial_number", "status", "activated_at"],
             },
-            "activities": {
-                "path": "/api/v1/activity/field/",
-                "fields": ["id", "activity_type", "outcome", "customer_count", "occurred_at"],
-            },
-            "notifications": {
-                "path": "/api/v1/notifications/",
-                "fields": ["id", "title", "is_read", "created_at"],
-            },
         },
         "table_resource": "lines",
         "note": "",
     },
     "ambassador-lines": {
         "route": "/ambassador/lines",
-        "title": "My SIM lines",
-        "description": "SIM lines allocated to your account.",
+        "title": "My boxes & SIMs",
+        "description": "Your boxes, how many cards are left, and every SIM given to you.",
         "role": "BRAND_AMBASSADOR",
         "resources": {
             "lines": {
@@ -398,6 +541,13 @@ PAGE_SPECS = {
         "table_resource": "notifications",
         "note": "",
     },
+    "ambassador-settings": {
+        "route": "/ambassador/settings",
+        "title": "Settings",
+        "description": "Your profile, security and notification preferences.",
+        "role": "BRAND_AMBASSADOR",
+        "resources": {},
+    },
     "ambassador-password": {
         "route": "/ambassador/password",
         "title": "Change password",
@@ -407,8 +557,8 @@ PAGE_SPECS = {
     },
     "ambassador-registration": {
         "route": "/ambassador/register-sim",
-        "title": "Register a SIM",
-        "description": "Register an allocated SIM line.",
+        "title": "Sell a SIM",
+        "description": "Scan the SIM, add the customer's name and phone, and mark it sold.",
         "role": "BRAND_AMBASSADOR",
         "resources": {},
         "note": "",
@@ -423,17 +573,9 @@ PAGE_SPECS = {
                 "path": "/api/v1/trips/",
                 "fields": ["id", "reference", "vehicle", "origin", "destination", "scheduled_date", "status"],
             },
-            "incidents": {
-                "path": "/api/v1/fleet/incidents/",
-                "fields": ["id", "incident_type", "status", "location", "occurred_at"],
-            },
-            "notifications": {
-                "path": "/api/v1/notifications/",
-                "fields": ["id", "title", "is_read", "created_at"],
-            },
         },
         "table_resource": "trips",
-        "note": "The trips API scopes trip lists to the assigned driver; no driver-specific vehicle/profile endpoint is available.",
+        "note": "",
     },
     "driver-trips": {
         "route": "/driver/trips",
@@ -463,6 +605,14 @@ PAGE_SPECS = {
         "table_resource": "incidents",
         "note": "You can see the incidents you have reported. Report a new incident from this page.",
     },
+    "driver-batches": {
+        "route": "/driver/boxes",
+        "title": "Boxes to deliver",
+        "description": "SIM boxes you are delivering to Brand Ambassadors.",
+        "role": "DRIVER",
+        "resources": {},
+        "note": "",
+    },
     "driver-vehicle": {
         "route": "/driver/vehicle",
         "title": "Assigned vehicle",
@@ -491,6 +641,13 @@ PAGE_SPECS = {
         "table_resource": "notifications",
         "note": "",
     },
+    "driver-settings": {
+        "route": "/driver/settings",
+        "title": "Settings",
+        "description": "Your profile, security and notification preferences.",
+        "role": "DRIVER",
+        "resources": {},
+    },
     "driver-password": {
         "route": "/driver/password",
         "title": "Change password",
@@ -502,7 +659,7 @@ PAGE_SPECS = {
 
 
 def _feature_loader(page_key: str, page_number: int = 1):
-    """Return the event that loads a page handled by a feature state, or None."""
+    """Return the event(s) that load a page handled by a feature state, or None."""
     if page_key.startswith("admin-report-"):
         from .report_state import ReportingState
 
@@ -516,15 +673,22 @@ def _feature_loader(page_key: str, page_number: int = 1):
         from .fleet_state import FleetState
 
         return FleetState.load_page(page_key, page_number)
+    if page_key in ("admin-batches", "driver-batches"):
+        from .batch_state import BoxState
+
+        return BoxState.load(page_key)
     if page_key in (
         "admin-lines",
-        "admin-batches",
         "ambassador-lines",
         "ambassador-registration",
     ):
+        from .batch_state import BoxState
         from .line_state import LineState
 
-        return LineState.load_page(page_key, page_number)
+        events = [LineState.load_page(page_key, page_number)]
+        if page_key != "admin-lines":
+            events.append(BoxState.load(page_key))
+        return events
     if page_key in ("admin-counties", "admin-organisation"):
         from .organisation_state import OrganisationState
 
@@ -576,7 +740,7 @@ class PortalState(rx.State):
     error_message: str = ""
     success_message: str = ""
     registration_mode: bool = False
-    registration_role: str = "DRIVER"
+    registration_role: str = "Driver"
     page_note: str = ""
     sidebar_open: bool = False
     search_text: str = ""
@@ -587,8 +751,15 @@ class PortalState(rx.State):
     total_records: int = 0
     current_page: int = 1
     has_next: bool = False
-    stats: list[list[str]] = rx.field(default_factory=list)
-    admin_user_rows: list[list[str]] = rx.field(default_factory=list)
+    dashboard_metrics: dict[str, str] = rx.field(default_factory=dict)
+    dashboard_loading: bool = False
+    dashboard_error: str = ""
+    dashboard_updated_at: str = ""
+    greeting_period: str = "Welcome back"
+    notifications: list[dict[str, str]] = rx.field(default_factory=list)
+    notifications_unread: int = 0
+    notifications_error: str = ""
+    admin_user_rows: list[dict[str, str]] = rx.field(default_factory=list)
     admin_user_total: int = 0
     admin_user_page: int = 1
     admin_user_has_next: bool = False
@@ -602,12 +773,11 @@ class PortalState(rx.State):
     admin_current_user_id: str = ""
     admin_selected_user_id: str = ""
     admin_selected_user: dict[str, str] = rx.field(default_factory=dict)
-    admin_user_history: list[list[str]] = rx.field(default_factory=list)
+    admin_user_history: list[dict[str, str]] = rx.field(default_factory=list)
     admin_user_profile_loading: bool = False
     admin_user_profile_error: str = ""
     admin_user_profile_success: str = ""
     admin_password_reset_error: str = ""
-    admin_create_role: str = "DRIVER"
     # Sign-in/registration/sign-out progress and messages. Kept separate from
     # page-data `loading`/`error_message` so slow dashboard requests never show
     # "Signing in…" or page errors on the sign-in form.
@@ -635,6 +805,28 @@ class PortalState(rx.State):
     def _is_stale(self, data: dict) -> bool:
         epoch = data.get("session_epoch")
         return epoch is not None and epoch != self.session_epoch
+    admin_create_role: str = "Driver"
+    impersonator_name: str = ""
+    user_profile_open: bool = False
+    create_user_open: bool = False
+    user_dialog_kind: str = ""
+    user_dialog_user_id: str = ""
+    user_dialog_user_name: str = ""
+    user_dialog_user_role: str = ""
+    user_dialog_title: str = ""
+    user_dialog_text: str = ""
+    user_dialog_confirm: str = ""
+    user_dialog_danger: bool = False
+    user_dialog_busy: bool = False
+    user_dialog_error: str = ""
+    reset_link_open: bool = False
+    reset_link_loading: bool = False
+    reset_link_error: str = ""
+    reset_link_url: str = ""
+    reset_link_name: str = ""
+    reset_link_hours: str = "24"
+    reset_link_whatsapp: str = ""
+    reset_link_sms: str = ""
 
     @rx.var
     def filtered_rows(self) -> list[list[str]]:
@@ -768,7 +960,7 @@ class PortalState(rx.State):
             try {{
                 const fullName = document.getElementById('register-name')?.value.trim();
                 const phone = document.getElementById('register-phone')?.value.trim();
-                const role = {json.dumps(self.registration_role)};
+                const role = {json.dumps(self._role_code(self.registration_role) or "DRIVER")};
                 if (!fullName || !phone || !passwordInput?.value || !confirmationInput?.value) {{
                     return JSON.stringify({{ status: 'error', message: 'Complete every registration field.' }});
                 }}
@@ -943,7 +1135,8 @@ class PortalState(rx.State):
         )
         self.preloaded_page_key = page_key if known_session else ""
         if known_session:
-            events = [self._page_loader(page_key)]
+            loader = self._page_loader(page_key)
+            events = list(loader) if isinstance(loader, list) else [loader]
             if time.monotonic() - self._session_confirmed_at > SESSION_RECHECK_SECONDS:
                 events.append(PortalState.recheck_session)
             return events
@@ -976,7 +1169,8 @@ class PortalState(rx.State):
                 return JSON.stringify({{
                     status: 'ok', id: user.id, full_name: user.full_name || '',
                     phone: user.phone || '', role: user.role || '',
-                    account_status: user.status || ''
+                    account_status: user.status || '',
+                    impersonator: user.impersonator ? (user.impersonator.full_name || 'an Administrator') : ''
                 }});
             }} catch (error) {{
                 return JSON.stringify({{
@@ -1010,7 +1204,10 @@ class PortalState(rx.State):
         if self.preloaded_page_key == self.requested_page_key:
             return
         if self.user_role == PAGE_SPECS[self.requested_page_key]["role"]:
-            return PortalState.load_page(self.requested_page_key)
+            return [
+                PortalState.load_page(self.requested_page_key),
+                PortalState.load_notifications,
+            ]
 
     @rx.event
     def load_page(self, page_key: str, page_number: int = 1):
@@ -1027,12 +1224,13 @@ class PortalState(rx.State):
         self.page_note = spec.get("note", "")
 
         resources = {}
+        page_size = 8 if page_key in DASHBOARD_PAGES else 50
         for name, resource in spec.get("resources", {}).items():
             path = resource["path"]
             if "?" in path:
-                path = f"{path}&page_size=50&page={self.current_page}"
+                path = f"{path}&page_size={page_size}&page={self.current_page}"
             else:
-                path = f"{path}?page_size=50&page={self.current_page}"
+                path = f"{path}?page_size={page_size}&page={self.current_page}"
             resources[name] = {
                 "path": path,
                 "fields": resource["fields"],
@@ -1130,8 +1328,8 @@ class PortalState(rx.State):
             const pageKey = {json.dumps(page_key)};
             const pageNumber = {json.dumps(self.admin_user_page)};
             const search = {json.dumps(self.admin_user_search.strip())};
-            const role = {json.dumps(self.admin_user_role_filter)};
-            const status = {json.dumps(self.admin_user_status_filter)};
+            const role = {json.dumps(self._role_code(self.admin_user_role_filter))};
+            const status = {json.dumps(self._status_code(self.admin_user_status_filter))};
             try {{
                 // Start loading the data while the session is checked.
                 let resolveUser;
@@ -1142,10 +1340,10 @@ class PortalState(rx.State):
                         page: String(pageNumber)
                     }});
                     if (search) params.set('search', search);
-                    if (role !== 'All roles') params.set('role', role);
+                    if (role) params.set('role', role);
                     if (pageKey === 'admin-approvals') {{
                         params.set('status', 'PENDING');
-                    }} else if (status !== 'All statuses') {{
+                    }} else if (status) {{
                         params.set('status', status);
                     }}
 
@@ -1189,7 +1387,8 @@ class PortalState(rx.State):
                             full_name: user.full_name || '',
                             phone: user.phone || '',
                             role: user.role || '',
-                            account_status: user.status || ''
+                            account_status: user.status || '',
+                            impersonator
                         }},
                         results: body.results,
                         count: Number(body.count || 0),
@@ -1201,6 +1400,7 @@ class PortalState(rx.State):
                 if (!meResponse.ok) return JSON.stringify({{ status: 'anonymous' }});
                 const user = await meResponse.json();
                 if (user.status !== 'ACTIVE') return JSON.stringify({{ status: 'inactive' }});
+                const impersonator = user.impersonator ? (user.impersonator.full_name || 'an Administrator') : '';
                 if (user.role !== 'ADMINISTRATOR') {{
                     return JSON.stringify({{
                         status: 'forbidden',
@@ -1221,7 +1421,9 @@ class PortalState(rx.State):
             }}
         }})()
         """
-        return rx.call_script(self._with_epoch(script), callback=PortalState.handle_admin_user_directory_result)
+        return rx.call_script(
+            self._with_epoch(script), callback=PortalState.handle_admin_user_directory_result
+        )
 
     @rx.event
     def handle_admin_user_directory_result(self, result: str):
@@ -1256,19 +1458,7 @@ class PortalState(rx.State):
 
         self._set_user(data["user"])
         self.admin_current_user_id = str(data["user"].get("id", ""))
-        self.admin_user_rows = [
-            [
-                str(user.get("id", "")),
-                user.get("full_name", ""),
-                user.get("phone", ""),
-                user.get("role", ""),
-                user.get("status", ""),
-                (user.get("organization") or {}).get("county", "—"),
-                (user.get("organization") or {}).get("outlet", "—"),
-                user.get("created_at", ""),
-            ]
-            for user in data.get("results", [])
-        ]
+        self.admin_user_rows = [self._user_row(user) for user in data.get("results", [])]
         self.admin_user_total = int(data.get("count", 0))
         self.admin_user_has_next = bool(data.get("has_next", False))
         self.admin_user_error = ""
@@ -1277,6 +1467,11 @@ class PortalState(rx.State):
     @rx.event
     def set_admin_user_search(self, value: str):
         self.admin_user_search = value
+
+    @rx.event
+    def admin_user_search_key(self, key: str):
+        if key == "Enter":
+            return PortalState.search_admin_users
 
     @rx.event
     def search_admin_users(self):
@@ -1376,29 +1571,32 @@ class PortalState(rx.State):
 
     def _set_admin_user_profile(self, profile: dict, history: list):
         organization = profile.get("organization") or {}
-        self.admin_selected_user = {
-            "id": str(profile.get("id", "")),
-            "full_name": profile.get("full_name", ""),
-            "phone": profile.get("phone", ""),
-            "role": profile.get("role", ""),
-            "status": profile.get("status", ""),
-            "county": organization.get("county", "—"),
-            "outlet": organization.get("outlet", "—"),
-            "created_at": profile.get("created_at", ""),
-            "updated_at": profile.get("updated_at", ""),
-        }
-        self.admin_selected_user_id = self.admin_selected_user["id"]
-        self.admin_user_history = [
-            [
-                event.get("action", ""),
-                (event.get("actor") or {}).get("full_name", "System"),
-                event.get("created_at", ""),
-                event.get("reason", ""),
-                event.get("previous_status") or "—",
-                event.get("new_status") or "—",
-            ]
-            for event in history
-        ]
+        row = self._user_row(profile)
+        row.update(
+            {
+                "county": organization.get("county") or "Not assigned",
+                "outlet": organization.get("outlet") or "Not assigned",
+                "created_at": _readable_cell(profile.get("created_at", "")),
+                "updated_at": _readable_cell(profile.get("updated_at", "")),
+            }
+        )
+        self.admin_selected_user = row
+        self.admin_selected_user_id = row["id"]
+        history_rows = []
+        for event in history:
+            action = event.get("action", "")
+            previous = USER_STATUS_LABELS.get(event.get("previous_status") or "", "")
+            new = USER_STATUS_LABELS.get(event.get("new_status") or "", "")
+            history_rows.append(
+                {
+                    "action": ACCOUNT_HISTORY_LABELS.get(action, _readable_cell(action)),
+                    "actor": (event.get("actor") or {}).get("full_name") or "System",
+                    "when": _readable_cell(event.get("created_at", "")),
+                    "reason": event.get("reason") or "",
+                    "change": f"{previous} → {new}" if previous and new and previous != new else "",
+                }
+            )
+        self.admin_user_history = history_rows
 
     @rx.event
     def set_admin_create_role(self, value: str):
@@ -1439,7 +1637,7 @@ class PortalState(rx.State):
                     body: JSON.stringify({{
                         full_name: fullName.value.trim(),
                         phone: phone.value.trim(),
-                        role: {json.dumps(self.admin_create_role)},
+                        role: {json.dumps(self._role_code(self.admin_create_role) or "DRIVER")},
                         password: passwordInput.value,
                         password_confirmation: confirmationInput.value,
                         reason: reason ? reason.value.trim() : ''
@@ -1487,109 +1685,15 @@ class PortalState(rx.State):
             self.admin_user_error = data.get("message", "The account could not be created.")
             return
 
-        self.admin_user_success = "Account created as Pending. Approval is required before sign-in."
-        return PortalState.load_admin_user_directory(self.admin_user_page_key, 1)
-
-    @rx.event
-    def change_admin_user_status(self, user_id: str, action: str):
-        self.admin_user_loading = True
-        self.admin_user_error = ""
         self.admin_user_success = ""
-        script = f"""
-        (async () => {{
-            const apiBase = {json.dumps(API_BASE)};
-            const userId = {json.dumps(user_id)};
-            const action = {json.dumps(action)};
-            try {{
-                const reasonInput = document.getElementById('admin-user-action-reason');
-                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
-                if (!csrfResponse.ok) {{
-                    return JSON.stringify({{ status: 'error', message: 'Could not obtain a CSRF token.' }});
-                }}
-                const csrf = await csrfResponse.json();
-                const response = await fetch(
-                    apiBase + '/api/v1/accounts/approvals/' + encodeURIComponent(userId) + '/',
-                    {{
-                        method: 'POST',
-                        credentials: 'include',
-                        headers: {{
-                            'Content-Type': 'application/json',
-                            'X-CSRFToken': csrf.csrfToken
-                        }},
-                        body: JSON.stringify({{
-                            action,
-                            reason: reasonInput ? reasonInput.value.trim() : ''
-                        }})
-                    }}
-                );
-                let body = {{}};
-                try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
-                if (!response.ok) {{
-                    const detail = body.detail;
-                    const errors = detail && typeof detail === 'object' ? detail : body;
-                    const firstError = Object.values(errors).flat()[0];
-                    const fallback = 'Account action failed (HTTP ' +
-                        response.status + ').';
-                    const message = (typeof detail === 'string' && detail) ||
-                        (firstError ? String(firstError) : fallback);
-                    return JSON.stringify({{
-                        status: 'error',
-                        message
-                    }});
-                }}
-                const profileResponse = await fetch(
-                    apiBase + '/api/v1/accounts/users/' + encodeURIComponent(userId) + '/',
-                    {{ credentials: 'include' }}
-                );
-                const historyResponse = await fetch(
-                    apiBase + '/api/v1/accounts/users/' + encodeURIComponent(userId) + '/history/?page_size=50',
-                    {{ credentials: 'include' }}
-                );
-                const profile = profileResponse.ok ? await profileResponse.json() : null;
-                const historyBody = historyResponse.ok ? await historyResponse.json() : {{}};
-                return JSON.stringify({{
-                    status: 'ok',
-                    user: body,
-                    profile,
-                    history: Array.isArray(historyBody.results) ? historyBody.results : [],
-                    message: 'Account status updated.'
-                }});
-            }} catch (error) {{
-                return JSON.stringify({{
-                    status: 'error',
-                    message: 'Could not reach the Django API. Check the backend and CORS configuration.'
-                }});
-            }}
-        }})()
-        """
-        return rx.call_script(script, callback=PortalState.handle_admin_user_action_result)
-
-    @rx.event
-    def handle_admin_user_action_result(self, result: str):
-        self.admin_user_loading = False
-        try:
-            data = json.loads(result)
-        except json.JSONDecodeError:
-            self.admin_user_error = "The account action response could not be read."
-            return
-
-        if data.get("status") != "ok":
-            self.admin_user_error = data.get("message", "The account action failed.")
-            return
-
-        user = data.get("user", {})
-        if data.get("profile"):
-            self._set_admin_user_profile(data["profile"], data.get("history", []))
-        elif str(user.get("id", "")) == self.admin_selected_user_id:
-            selected = dict(self.admin_selected_user)
-            selected["status"] = user.get("status", selected.get("status", ""))
-            selected["updated_at"] = user.get("updated_at", selected.get("updated_at", ""))
-            self.admin_selected_user = selected
-        self.admin_user_success = data.get("message", "Account status updated.")
-        return PortalState.load_admin_user_directory(
-            self.admin_user_page_key,
-            self.admin_user_page,
-        )
+        self.create_user_open = False
+        return [
+            rx.toast.success(
+                "Account created as Pending. Approve it before they can sign in.",
+                position="top-center",
+            ),
+            PortalState.load_admin_user_directory(self.admin_user_page_key, 1),
+        ]
 
     @rx.event
     def reset_selected_user_password(self):
@@ -1672,6 +1776,245 @@ class PortalState(rx.State):
         self.admin_password_reset_error = ""
         self.admin_user_profile_success = data.get("message", "Temporary password set.")
 
+
+    # ----- User administration ----------------------------------------------------
+
+    @staticmethod
+    def _role_code(label: str) -> str:
+        for code, text in USER_ROLE_LABELS.items():
+            if label in (code, text):
+                return code
+        return ""
+
+    @staticmethod
+    def _status_code(label: str) -> str:
+        for code, text in USER_STATUS_LABELS.items():
+            if label in (code, text):
+                return code
+        return ""
+
+    @staticmethod
+    def _user_row(user: dict) -> dict[str, str]:
+        organization = user.get("organization") or {}
+        outlet = organization.get("outlet") or ""
+        county = organization.get("county") or ""
+        role = user.get("role", "")
+        status = user.get("status", "")
+        return {
+            "id": str(user.get("id", "")),
+            "full_name": user.get("full_name", "") or "Unnamed",
+            "phone": user.get("phone", ""),
+            "initials": _initials(user.get("full_name", "")),
+            "role": role,
+            "role_label": USER_ROLE_LABELS.get(role, _readable_cell(role)),
+            "status": status,
+            "status_label": USER_STATUS_LABELS.get(status, _readable_cell(status)),
+            "assignment": " · ".join(part for part in (outlet, county) if part) or "Not assigned",
+            "joined": _readable_cell(str(user.get("created_at", ""))[:10]),
+        }
+
+    @rx.event
+    def set_create_user_open(self, value: bool):
+        self.create_user_open = value
+        if value:
+            self.admin_user_error = ""
+
+    @rx.event
+    def open_user_profile(self, user_id: str):
+        self.user_profile_open = True
+        self.admin_selected_user = {}
+        self.admin_user_history = []
+        return PortalState.load_admin_user_profile(user_id)
+
+    @rx.event
+    def set_user_profile_open(self, value: bool):
+        self.user_profile_open = value
+
+    @rx.event
+    def open_user_action(self, user_id: str, full_name: str, role_label: str, action: str):
+        title, text, confirm, danger = USER_ACTION_COPY[action]
+        role = role_label or "user"
+        self.user_dialog_kind = action
+        self.user_dialog_user_id = user_id
+        self.user_dialog_user_name = full_name
+        self.user_dialog_user_role = role_label
+        self.user_dialog_title = title.format(name=full_name, role=role)
+        self.user_dialog_text = text.format(name=full_name, role=role)
+        self.user_dialog_confirm = confirm
+        self.user_dialog_danger = danger
+        self.user_dialog_busy = False
+        self.user_dialog_error = ""
+
+    @rx.event
+    def deactivate_instead(self):
+        return PortalState.open_user_action(
+            self.user_dialog_user_id, self.user_dialog_user_name, self.user_dialog_user_role, "deactivate"
+        )
+
+    @rx.event
+    def set_user_dialog_open(self, value: bool):
+        if not value and not self.user_dialog_busy:
+            self.user_dialog_kind = ""
+
+    @rx.event
+    def confirm_user_action(self):
+        kind = self.user_dialog_kind
+        user_id = self.user_dialog_user_id
+        if not kind or not user_id:
+            return
+        self.user_dialog_busy = True
+        self.user_dialog_error = ""
+        reason = "(document.getElementById('user-action-reason')?.value || '').trim()"
+        users = f"{API_BASE}/api/v1/accounts/users/{user_id}/"
+        if kind == "delete":
+            script = _api_write_script("DELETE", users, f"{{ reason: {reason} }}")
+        elif kind == "impersonate":
+            script = _api_write_script("POST", users + "impersonate/", f"{{ reason: {reason} }}")
+        else:
+            script = _api_write_script(
+                "POST",
+                f"{API_BASE}/api/v1/accounts/approvals/{user_id}/",
+                f"{{ action: {json.dumps(kind)}, reason: {reason} }}",
+            )
+        return rx.call_script(script, callback=PortalState.handle_user_action_result)
+
+    @rx.event
+    def handle_user_action_result(self, result: str):
+        self.user_dialog_busy = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            data = {"status": "error", "message": "The response could not be read."}
+        if data.get("status") != "ok":
+            self.user_dialog_error = data.get("message", "That didn't work. Try again.")
+            return
+        kind = self.user_dialog_kind
+        user_id = self.user_dialog_user_id
+        name = self.user_dialog_user_name
+        self.user_dialog_kind = ""
+
+        if kind == "impersonate":
+            user = data.get("data") or {}
+            self._set_user(
+                {
+                    "id": user.get("id"),
+                    "full_name": user.get("full_name", ""),
+                    "phone": user.get("phone", ""),
+                    "role": user.get("role", ""),
+                    "account_status": user.get("status", ""),
+                    "impersonator": (user.get("impersonator") or {}).get("full_name", "an Administrator"),
+                }
+            )
+            return rx.redirect(ROLE_HOME.get(self.user_role, "/"))
+
+        done = {
+            "delete": f"{name} was deleted.",
+            "approve": f"{name} was approved and can now sign in.",
+            "reject": f"{name} was rejected.",
+            "suspend": f"{name} was suspended.",
+            "deactivate": f"{name} was deactivated.",
+            "reactivate": f"{name} was reactivated.",
+        }.get(kind, "Done.")
+        events = [
+            rx.toast.success(done, position="top-center"),
+            PortalState.load_admin_user_directory(self.admin_user_page_key, self.admin_user_page),
+        ]
+        if kind == "delete":
+            if self.admin_selected_user_id == user_id:
+                self.user_profile_open = False
+                self.admin_selected_user_id = ""
+                self.admin_selected_user = {}
+        elif self.user_profile_open and self.admin_selected_user_id == user_id:
+            events.append(PortalState.load_admin_user_profile(user_id))
+        return events
+
+    @rx.event
+    def create_reset_link(self, user_id: str, full_name: str):
+        self.reset_link_open = True
+        self.reset_link_loading = True
+        self.reset_link_error = ""
+        self.reset_link_url = ""
+        self.reset_link_name = full_name
+        script = _api_write_script(
+            "POST", f"{API_BASE}/api/v1/accounts/users/{user_id}/reset-link/"
+        ).replace(
+            "return JSON.stringify({ status: 'ok', data });",
+            "data.origin = window.location.origin; return JSON.stringify({ status: 'ok', data });",
+        )
+        return rx.call_script(script, callback=PortalState.handle_reset_link)
+
+    @rx.event
+    def handle_reset_link(self, result: str):
+        self.reset_link_loading = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            data = {"status": "error", "message": "The response could not be read."}
+        if data.get("status") != "ok":
+            self.reset_link_error = data.get("message", "The reset link could not be created.")
+            return
+        link = data.get("data") or {}
+        url = (
+            f"{link.get('origin', '')}/reset-password?"
+            + urlencode({"uid": link.get("uid", ""), "token": link.get("token", "")})
+        )
+        hours = str(link.get("expires_in_hours", 24))
+        first_name = (link.get("full_name") or self.reset_link_name or "").split(" ")[0]
+        message = (
+            f"Hi {first_name}, use this link to set a new DealerVan password. "
+            f"It works once and expires in {hours} hours: {url}"
+        )
+        phone_digits = re.sub(r"\D", "", link.get("phone", ""))
+        self.reset_link_url = url
+        self.reset_link_hours = hours
+        self.reset_link_whatsapp = f"https://wa.me/{phone_digits}?text={quote(message)}"
+        self.reset_link_sms = f"sms:{link.get('phone', '')}?body={quote(message)}"
+        self.reset_link_error = ""
+        if self.user_profile_open and self.admin_selected_user_id:
+            return PortalState.load_admin_user_profile(self.admin_selected_user_id)
+
+    @rx.event
+    def set_reset_link_open(self, value: bool):
+        self.reset_link_open = value
+
+    @rx.event
+    def copy_reset_link(self):
+        return [
+            rx.set_clipboard(self.reset_link_url),
+            rx.toast.success("Link copied. Paste it in a private message.", position="top-center"),
+        ]
+
+    @rx.event
+    def stop_impersonating(self):
+        self.loading = True
+        script = _api_write_script("POST", f"{API_BASE}/api/v1/accounts/impersonate/stop/")
+        return rx.call_script(script, callback=PortalState.handle_stop_impersonating)
+
+    @rx.event
+    def handle_stop_impersonating(self, result: str):
+        self.loading = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            data = {"status": "error", "message": "The response could not be read."}
+        if data.get("status") != "ok":
+            if data.get("http") in (401, 403):
+                self._clear_user()
+                return rx.redirect("/")
+            return rx.toast.error(data.get("message", "Couldn't return to your account."), position="top-center")
+        user = data.get("data") or {}
+        self._set_user(
+            {
+                "id": user.get("id"),
+                "full_name": user.get("full_name", ""),
+                "phone": user.get("phone", ""),
+                "role": user.get("role", ""),
+                "account_status": user.get("status", ""),
+                "impersonator": "",
+            }
+        )
+        return rx.redirect("/admin/users")
+
     @rx.event
     def handle_page_result(self, result: str):
         try:
@@ -1713,7 +2056,7 @@ class PortalState(rx.State):
             self.has_next = False
         else:
             self.error_message = ""
-            self.table_rows = resource.get("rows", [])
+            self.table_rows = [[_readable_cell(cell) for cell in row] for row in resource.get("rows", [])]
             self.total_records = int(resource.get("count", len(self.table_rows)))
             self.has_next = bool(resource.get("has_next", False))
 
@@ -1725,8 +2068,9 @@ class PortalState(rx.State):
         self.table_grid_columns = (
             f"repeat({max(1, len(self.columns))}, minmax(140px, 1fr))"
         )
-        self.stats = self._build_dashboard_stats(spec, resources)
         self.sidebar_open = False
+        if self.page_key in DASHBOARD_PAGES:
+            return PortalState.load_dashboard_metrics
 
     @rx.event
     def set_search(self, value: str):
@@ -1750,6 +2094,8 @@ class PortalState(rx.State):
         self.user_phone = data.get("phone", "")
         self.user_role = data.get("role", "")
         self.user_status = data.get("account_status", "")
+        if "impersonator" in data:
+            self.impersonator_name = data.get("impersonator") or ""
 
     def _clear_user(self):
         self._session_confirmed_at = 0.0
@@ -1759,6 +2105,7 @@ class PortalState(rx.State):
         self.user_phone = ""
         self.user_role = ""
         self.user_status = ""
+        self.impersonator_name = ""
         self._clear_data()
 
     def _clear_data(self):
@@ -1768,7 +2115,12 @@ class PortalState(rx.State):
         self.total_records = 0
         self.current_page = 1
         self.has_next = False
-        self.stats = []
+        self.dashboard_metrics = {}
+        self.dashboard_error = ""
+        self.dashboard_updated_at = ""
+        self.notifications = []
+        self.notifications_unread = 0
+        self.notifications_error = ""
         self.search_text = ""
         self.admin_user_rows = []
         self.admin_user_total = 0
@@ -1786,63 +2138,522 @@ class PortalState(rx.State):
         self.admin_user_history = []
         self.admin_user_profile_loading = False
         self.admin_user_profile_error = ""
-        self.admin_create_role = "DRIVER"
+        self.admin_create_role = "Driver"
         self.admin_user_page_key = "admin-users"
+        self.user_profile_open = False
+        self.create_user_open = False
+        self.user_dialog_kind = ""
+        self.reset_link_open = False
 
-    def _build_dashboard_stats(self, spec: dict, resources: dict) -> list[list[str]]:
-        page_key = next(
-            (key for key, candidate in PAGE_SPECS.items() if candidate is spec),
-            "",
-        )
+    # ----- Greeting -------------------------------------------------------------
 
-        def find_count(resource_name: str, label: str, count_index: int = 1):
-            resource = resources.get(resource_name, {})
-            if resource.get("error"):
-                return "Unavailable"
-            for row in resource.get("rows", []):
-                if len(row) > count_index and row[0] == label:
-                    try:
-                        return int(row[count_index])
-                    except (TypeError, ValueError):
-                        return 0
+    @rx.var
+    def first_name(self) -> str:
+        parts = self.user_full_name.split()
+        return parts[0] if parts else "there"
+
+    @rx.var
+    def user_initials(self) -> str:
+        parts = [part for part in self.user_full_name.split() if part]
+        if not parts:
+            return "?"
+        return "".join(part[0] for part in parts[:2]).upper()
+
+    @rx.var
+    def role_prefix(self) -> str:
+        return ROLE_PREFIX.get(self.user_role, "/")
+
+    # ----- Live dashboard metrics ----------------------------------------------
+
+    def _metric(self, key: str) -> int:
+        try:
+            return int(self.dashboard_metrics.get(key, "0") or 0)
+        except ValueError:
             return 0
 
-        def get_total(resource_name: str):
-            if resources.get(resource_name, {}).get("error"):
-                return "Unavailable"
-            return int(resources.get(resource_name, {}).get("count", 0))
+    @staticmethod
+    def _plural(count: int, singular: str, plural: str = "") -> str:
+        return f"{count:,} {singular if count == 1 else (plural or singular + 's')}"
 
-        if page_key == "admin-dashboard":
-            expense_total = 0.0
-            expenses_unavailable = bool(resources.get("expenses", {}).get("error"))
-            for row in resources.get("expenses", {}).get("rows", []):
-                if len(row) > 1:
-                    try:
-                        expense_total += float(row[1])
-                    except (TypeError, ValueError):
-                        continue
+    @staticmethod
+    def _kes(value: str, compact: bool = False) -> str:
+        try:
+            amount = Decimal(value or "0")
+        except (InvalidOperation, ValueError):
+            amount = Decimal(0)
+        if compact and amount >= 1_000_000:
+            return f"KES {amount / 1_000_000:,.1f}M"
+        if compact and amount >= 10_000:
+            return f"KES {amount / 1_000:,.0f}K"
+        return f"KES {amount:,.2f}"
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def dashboard_ready(self) -> bool:
+        return bool(self.dashboard_metrics)
+
+    @rx.var(cache=False)
+    def today_label(self) -> str:
+        return datetime.now(NAIROBI).strftime("%A, %-d %B")
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def attention_items(self) -> list[dict[str, str]]:
+        """Things the user should act on, most urgent first. Empty means all clear."""
+        if not self.dashboard_metrics:
+            return []
+        m = self._metric
+        items: list[dict[str, str]] = []
+
+        def add(tone, icon, title, detail, action, href):
+            items.append(
+                {"tone": tone, "icon": icon, "title": title, "detail": detail, "action": action, "href": href}
+            )
+
+        if self.user_role == "ADMINISTRATOR":
+            if m("incidents_action_required"):
+                add(
+                    "critical", "octagon-alert",
+                    self._plural(m("incidents_action_required"), "incident needs action", "incidents need action"),
+                    f"{m('incidents_open'):,} open in total",
+                    "Review incidents", "/admin/incidents",
+                )
+            elif m("incidents_open"):
+                add(
+                    "serious", "triangle-alert",
+                    self._plural(m("incidents_open"), "open incident"),
+                    "Reported or under review",
+                    "Review incidents", "/admin/incidents",
+                )
+            if m("pending_approvals"):
+                add(
+                    "warning", "user-round-check",
+                    self._plural(m("pending_approvals"), "account waiting for approval", "accounts waiting for approval"),
+                    "New Brand Ambassadors and Drivers can't sign in until approved",
+                    "Review accounts", "/admin/approvals",
+                )
+            if m("vehicles_out_of_service"):
+                add(
+                    "serious", "circle-off",
+                    self._plural(m("vehicles_out_of_service"), "vehicle out of service", "vehicles out of service"),
+                    "Not available for trips",
+                    "Open fleet", "/admin/vehicles",
+                )
+            if m("vehicles_under_maintenance"):
+                add(
+                    "info", "wrench",
+                    self._plural(m("vehicles_under_maintenance"), "vehicle in maintenance", "vehicles in maintenance"),
+                    "Check service records and return dates",
+                    "Open maintenance", "/admin/maintenance",
+                )
+            if m("lines_in_stock") == 0:
+                add(
+                    "warning", "package-open",
+                    "No SIM lines in stock",
+                    "Add a box of SIM cards before giving more out",
+                    "Add a box", "/admin/batches",
+                )
+        elif self.user_role == "BRAND_AMBASSADOR":
+            if m("lines_allocated"):
+                add(
+                    "warning", "scan-line",
+                    self._plural(m("lines_allocated"), "SIM card left to sell", "SIM cards left to sell"),
+                    "In your boxes and not yet sold to a customer",
+                    "Sell a SIM", "/ambassador/register-sim",
+                )
+            if m("activities_today") == 0:
+                add(
+                    "info", "clipboard-list",
+                    "No field activity logged today",
+                    "Record your visits and distributions as you go",
+                    "Log activity", "/ambassador/activities",
+                )
+            if m("notifications_unread"):
+                add(
+                    "info", "bell",
+                    self._plural(m("notifications_unread"), "unread notification"),
+                    "Messages from your administrators",
+                    "Read now", "/ambassador/notifications",
+                )
+        elif self.user_role == "DRIVER":
+            if m("incidents_open"):
+                add(
+                    "serious", "triangle-alert",
+                    self._plural(m("incidents_open"), "open incident"),
+                    "Follow up with your administrator if anything has changed",
+                    "My incidents", "/driver/incidents",
+                )
+            if m("notifications_unread"):
+                add(
+                    "info", "bell",
+                    self._plural(m("notifications_unread"), "unread notification"),
+                    "Messages from your administrators",
+                    "Read now", "/driver/notifications",
+                )
+        return items
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def kpis(self) -> list[dict[str, str]]:
+        """The handful of headline figures shown in one row."""
+        if not self.dashboard_metrics:
+            return []
+        m = self._metric
+        d = self.dashboard_metrics
+
+        def kpi(label, value, detail, href):
+            return {"label": label, "value": value, "detail": detail, "href": href}
+
+        if self.user_role == "ADMINISTRATOR":
             return [
-                ["Brand Ambassadors", str(find_count("users", "BRAND_AMBASSADOR")), "All account statuses"],
-                ["SIM lines in stock", str(find_count("lines", "IN_STOCK")), "Live line-status report"],
-                ["Registered SIM lines", str(find_count("lines", "REGISTERED")), "Live line-status report"],
-                ["Vehicles", str(get_total("vehicles")), "Live fleet register"],
-                ["Trips in progress", str(find_count("trips", "IN_PROGRESS")), "Live trip-status report"],
-                [
-                    "Operational expenses",
-                    "Unavailable" if expenses_unavailable else f"KES {expense_total:,.2f}",
-                    "Non-void expense totals",
-                ],
+                kpi(
+                    "Field team",
+                    f"{m('ambassadors_active') + m('drivers_active'):,}",
+                    f"{self._plural(m('ambassadors_active'), 'ambassador')} · {self._plural(m('drivers_active'), 'driver')}",
+                    "/admin/users",
+                ),
+                kpi(
+                    "Trips today",
+                    f"{m('trips_today'):,}",
+                    f"{m('trips_in_progress'):,} on the road now",
+                    "/admin/trips",
+                ),
+                kpi(
+                    "SIMs registered this month",
+                    f"{m('lines_registered_month'):,}",
+                    f"{m('lines_registered'):,} registered in total",
+                    "/admin/reports/registrations",
+                ),
+                kpi(
+                    "Spend this month",
+                    self._kes(d.get("expenses_month", "0"), compact=True),
+                    f"{self._kes(d.get('expenses_total', '0'), compact=True)} all time",
+                    "/admin/expenses",
+                ),
             ]
-        if page_key == "ambassador-dashboard":
+        if self.user_role == "BRAND_AMBASSADOR":
             return [
-                ["Allocated lines", str(get_total("lines")), "Scoped to your account"],
-                ["Field activity records", str(get_total("activities")), "Scoped to your account"],
-                ["Notifications", str(get_total("notifications")), "Scoped to your account"],
+                kpi(
+                    "Registered this month",
+                    f"{m('registrations_month'):,}",
+                    f"{m('lines_registered'):,} in total",
+                    "/ambassador/register-sim",
+                ),
+                kpi(
+                    "Activities today",
+                    f"{m('activities_today'):,}",
+                    f"{m('activities_month'):,} this month",
+                    "/ambassador/activities",
+                ),
+                kpi(
+                    "Customers reached",
+                    f"{m('customers_month'):,}",
+                    "This month",
+                    "/ambassador/activities",
+                ),
             ]
-        if page_key == "driver-dashboard":
+        if self.user_role == "DRIVER":
             return [
-                ["Assigned trips", str(get_total("trips")), "Scoped to your account"],
-                ["Reported incidents", str(get_total("incidents")), "Scoped to your account"],
-                ["Notifications", str(get_total("notifications")), "Scoped to your account"],
+                kpi("Upcoming trips", f"{m('trips_upcoming'):,}", "Scheduled or assigned", "/driver/trips"),
+                kpi("Completed trips", f"{m('trips_completed'):,}", "All time", "/driver/trips"),
+                kpi(
+                    "Incidents reported",
+                    f"{m('incidents_total'):,}",
+                    f"{m('incidents_open'):,} still open",
+                    "/driver/incidents",
+                ),
             ]
         return []
+
+    def _segments(self, parts: list[tuple[str, str, str]]) -> list[dict[str, str]]:
+        """Parts of one whole for a segmented bar: name, metric key, colour class."""
+        values = [(name, self._metric(key), tone) for name, key, tone in parts]
+        total = sum(value for _, value, _ in values)
+        segments = []
+        for name, value, tone in values:
+            share = (value / total * 100) if total else 0
+            segments.append(
+                {
+                    "name": name,
+                    "value": f"{value:,}",
+                    "share": f"{share:.0f}%" if total else "—",
+                    "width": f"{share:.4f}%",
+                    "tone": tone,
+                    "show": "true" if value else "false",
+                    "label": f"{name}: {value:,} ({share:.0f}%)" if total else f"{name}: 0",
+                }
+            )
+        return segments
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def sim_segments(self) -> list[dict[str, str]]:
+        if self.user_role == "ADMINISTRATOR":
+            return self._segments(
+                [
+                    ("In stock", "lines_in_stock", "ord-1"),
+                    ("Allocated", "lines_allocated", "ord-2"),
+                    ("Registered", "lines_registered", "ord-3"),
+                    ("Deactivated", "lines_deactivated", "muted"),
+                ]
+            )
+        if self.user_role == "BRAND_AMBASSADOR":
+            return self._segments(
+                [
+                    ("Waiting to register", "lines_allocated", "ord-2"),
+                    ("Registered", "lines_registered", "ord-3"),
+                ]
+            )
+        return []
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def sim_total(self) -> str:
+        keys = (
+            ("lines_in_stock", "lines_allocated", "lines_registered", "lines_deactivated")
+            if self.user_role == "ADMINISTRATOR"
+            else ("lines_allocated", "lines_registered")
+        )
+        return f"{sum(self._metric(key) for key in keys):,}"
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def fleet_segments(self) -> list[dict[str, str]]:
+        if self.user_role != "ADMINISTRATOR":
+            return []
+        return self._segments(
+            [
+                ("Available", "vehicles_available", "cat-1"),
+                ("Assigned", "vehicles_assigned", "cat-2"),
+                ("On a trip", "vehicles_on_trip", "cat-3"),
+                ("In maintenance", "vehicles_under_maintenance", "cat-4"),
+                ("Out of service", "vehicles_out_of_service", "cat-5"),
+            ]
+        )
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def fleet_total(self) -> str:
+        return f"{self._metric('vehicles_active'):,}"
+
+    @rx.var(deps=["dashboard_metrics", "user_role"], auto_deps=False)
+    def driver_vehicle(self) -> dict[str, str]:
+        d = self.dashboard_metrics
+        return {
+            "registration": d.get("vehicle_registration", ""),
+            "status": d.get("vehicle_status", ""),
+            "next_reference": d.get("next_trip_reference", ""),
+            "next_route": d.get("next_trip_route", ""),
+            "next_date": self._friendly_date(d.get("next_trip_date", "")),
+            "active_reference": d.get("active_trip_reference", ""),
+            "active_route": d.get("active_trip_route", ""),
+        }
+
+    @staticmethod
+    def _friendly_date(value: str) -> str:
+        if not value:
+            return ""
+        try:
+            day = datetime.fromisoformat(value).date()
+        except ValueError:
+            return value
+        today = datetime.now(NAIROBI).date()
+        delta = (day - today).days
+        if delta == 0:
+            return "Today"
+        if delta == 1:
+            return "Tomorrow"
+        if delta == -1:
+            return "Yesterday"
+        return day.strftime("%a %-d %b")
+
+    @rx.event
+    def load_dashboard_metrics(self):
+        if self.page_key not in DASHBOARD_PAGES:
+            return
+        self.dashboard_loading = True
+        script = f"""
+        (async () => {{
+            try {{
+                const response = await fetch({json.dumps(DASHBOARD_URL)}, {{ credentials: 'include' }});
+                let body = {{}};
+                try {{ body = await response.json(); }} catch (error) {{ body = {{}}; }}
+                if (!response.ok) {{
+                    return JSON.stringify({{ status: 'error', message: body.detail || ('Dashboard request failed (HTTP ' + response.status + ').') }});
+                }}
+                return JSON.stringify({{ status: 'ok', data: body }});
+            }} catch (error) {{
+                return JSON.stringify({{ status: 'error', message: 'Could not reach the dashboard API.' }});
+            }}
+        }})()
+        """
+        return rx.call_script(self._with_epoch(script), callback=PortalState.handle_dashboard_metrics)
+
+    @rx.event
+    def handle_dashboard_metrics(self, result: str):
+        try:
+            payload = json.loads(result)
+        except json.JSONDecodeError:
+            self.dashboard_loading = False
+            self.dashboard_error = "The dashboard response could not be read."
+            return
+        if self._is_stale(payload):
+            return
+        self.dashboard_loading = False
+        if payload.get("status") != "ok":
+            # Keep the last good figures visible, but say they could not be refreshed.
+            self.dashboard_error = payload.get("message", "The dashboard could not be refreshed.")
+            return
+        data = payload.get("data", {})
+        if data.get("role") != self.user_role:
+            return
+        metrics = data.get("metrics", {})
+        self.dashboard_metrics = {key: str(val) for key, val in metrics.items()}
+        if "notifications_unread" in metrics:
+            self.notifications_unread = int(metrics["notifications_unread"])
+        self.dashboard_error = ""
+        generated = self._parse_time(data.get("generated_at", ""))
+        if generated:
+            self.dashboard_updated_at = generated.strftime("%H:%M")
+            hour = generated.hour
+            self.greeting_period = (
+                "Good morning" if 5 <= hour < 12 else "Good afternoon" if 12 <= hour < 17 else "Good evening"
+            )
+
+    @rx.event
+    def poll_live_data(self, _value: str = ""):
+        """Runs every minute while a portal page is open."""
+        if not self.authenticated:
+            return
+        events = [PortalState.load_notifications]
+        if self.page_key in DASHBOARD_PAGES:
+            events.append(PortalState.load_dashboard_metrics)
+        return events
+
+    # ----- In-app notifications --------------------------------------------------
+
+    @rx.event
+    def load_notifications(self):
+        script = f"""
+        (async () => {{
+            const base = {json.dumps(NOTIFICATIONS_URL)};
+            try {{
+                const [latest, unread] = await Promise.all([
+                    fetch(base + '?page_size=8', {{ credentials: 'include' }}),
+                    fetch(base + '?is_read=false&page_size=1', {{ credentials: 'include' }}),
+                ]);
+                if (!latest.ok || !unread.ok) {{
+                    return JSON.stringify({{ status: 'error', message: 'Notifications could not be loaded.' }});
+                }}
+                const latestBody = await latest.json();
+                const unreadBody = await unread.json();
+                const rows = Array.isArray(latestBody) ? latestBody : (latestBody.results || []);
+                return JSON.stringify({{
+                    status: 'ok',
+                    unread: Number(unreadBody.count !== undefined ? unreadBody.count : 0),
+                    items: rows.map((row) => ({{
+                        id: String(row.id),
+                        title: row.title || '',
+                        body: row.body || '',
+                        is_read: row.is_read ? 'true' : 'false',
+                        created_at: row.created_at || ''
+                    }}))
+                }});
+            }} catch (error) {{
+                return JSON.stringify({{ status: 'error', message: 'Could not reach the notifications API.' }});
+            }}
+        }})()
+        """
+        return rx.call_script(self._with_epoch(script), callback=PortalState.handle_notifications)
+
+    @rx.event
+    def handle_notifications(self, result: str):
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.notifications_error = "Notifications could not be read."
+            return
+        if self._is_stale(data):
+            return
+        if data.get("status") != "ok":
+            self.notifications_error = data.get("message", "Notifications could not be loaded.")
+            return
+        self.notifications_error = ""
+        self.notifications_unread = int(data.get("unread", 0))
+        items = []
+        for item in data.get("items", []):
+            items.append({**item, "when": self._relative_time(item.get("created_at", ""))})
+        self.notifications = items
+
+    def _notification_action_script(self, path: str) -> str:
+        return f"""
+        (async () => {{
+            try {{
+                const csrfResponse = await fetch({json.dumps(CSRF_URL)}, {{ credentials: 'include' }});
+                if (!csrfResponse.ok) return JSON.stringify({{ status: 'error' }});
+                const csrf = await csrfResponse.json();
+                const response = await fetch({json.dumps(NOTIFICATIONS_URL)} + {json.dumps(path)}, {{
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {{ 'X-CSRFToken': csrf.csrfToken }}
+                }});
+                return JSON.stringify({{ status: response.ok ? 'ok' : 'error' }});
+            }} catch (error) {{
+                return JSON.stringify({{ status: 'error' }});
+            }}
+        }})()
+        """
+
+    @rx.event
+    def mark_notification_read(self, notification_id: str):
+        if not str(notification_id).isdigit():
+            return
+        return rx.call_script(
+            self._notification_action_script(f"{notification_id}/read/"),
+            callback=PortalState.handle_notification_action,
+        )
+
+    @rx.event
+    def mark_all_notifications_read(self):
+        return rx.call_script(
+            self._notification_action_script("read_all/"),
+            callback=PortalState.handle_notification_action,
+        )
+
+    @rx.event
+    def handle_notification_action(self, result: str):
+        try:
+            ok = json.loads(result).get("status") == "ok"
+        except json.JSONDecodeError:
+            ok = False
+        if not ok:
+            self.notifications_error = "The notification could not be updated."
+        events = [PortalState.load_notifications]
+        if self.page_key in DASHBOARD_PAGES:
+            events.append(PortalState.load_dashboard_metrics)
+        return events
+
+    # ----- Helpers ------------------------------------------------------------------
+
+    @staticmethod
+    def _parse_time(value: str):
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=NAIROBI)
+        return parsed.astimezone(NAIROBI)
+
+    @classmethod
+    def _relative_time(cls, value: str) -> str:
+        moment = cls._parse_time(value)
+        if moment is None:
+            return ""
+        seconds = int((datetime.now(NAIROBI) - moment).total_seconds())
+        if seconds < 60:
+            return "Just now"
+        if seconds < 3600:
+            return f"{seconds // 60} min ago"
+        if seconds < 86400:
+            hours = seconds // 3600
+            return f"{hours} hour{'s' if hours != 1 else ''} ago"
+        if seconds < 7 * 86400:
+            days = seconds // 86400
+            return f"{days} day{'s' if days != 1 else ''} ago"
+        return moment.strftime("%d %b %Y")

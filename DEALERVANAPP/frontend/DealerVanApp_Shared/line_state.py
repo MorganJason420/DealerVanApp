@@ -2,7 +2,7 @@ import json
 
 import reflex as rx
 
-from .portal_state import API_BASE, CSRF_URL, PortalState
+from .portal_state import API_BASE, CSRF_URL, PortalState, _api_write_script
 
 LINES_URL = f"{API_BASE}/api/v1/lines/"
 BATCHES_URL = f"{LINES_URL}batches/"
@@ -61,17 +61,16 @@ class LineState(rx.State):
     success: str = ""
     search: str = ""
     status_filter: str = "All statuses"
-    inventory_batch_filter: str = "All batches"
+    inventory_batch_filter: str = "All boxes"
     page_number: int = 1
     total_records: int = 0
     has_next: bool = False
     lines: list[list[str]] = rx.field(default_factory=list)
     batches: list[list[str]] = rx.field(default_factory=list)
     batch_options: list[str] = rx.field(default_factory=list)
-    batch_filter_options: list[str] = rx.field(default_factory=lambda: ["All batches"])
+    batch_filter_options: list[str] = rx.field(default_factory=lambda: ["All boxes"])
     ambassador_options: list[str] = rx.field(default_factory=list)
     selected_batch: str = ""
-    batch_edit_id: str = ""
     selected_line_id: str = ""
     selected_line_serial: str = ""
     selected_line_action: str = "allocate"
@@ -133,20 +132,23 @@ class LineState(rx.State):
                             page: String(pageNumber)
                         }});
                         if (search) params.set('search', search);
-                        if (statusFilter !== 'All statuses' &&
+                        const statusCodes = {{
+                            'In stock': 'IN_STOCK', 'Allocated': 'ALLOCATED', 'Not sold yet': 'ALLOCATED',
+                            'Sold': 'REGISTERED', 'Deactivated': 'DEACTIVATED'
+                        }};
+                        if (statusCodes[statusFilter] &&
                             (pageKey === 'admin-lines' || pageKey === 'ambassador-lines')) {{
-                            params.set('status', statusFilter);
+                            params.set('status', statusCodes[statusFilter]);
                         }}
-                        if (batchFilter !== 'All batches' &&
+                        if (batchFilter !== 'All boxes' &&
                             (pageKey === 'admin-lines' || pageKey === 'ambassador-lines')) {{
                             params.set('batch', batchFilter.split(' - ')[0]);
                         }}
                         if (pageKey === 'ambassador-registration') params.set('status', 'ALLOCATED');
                         lineData = await fetchJson('/api/v1/lines/?' + params.toString());
                     }}
-                    if (pageKey === 'admin-lines' || pageKey === 'admin-batches') {{
-                        const batchParams = new URLSearchParams({{ page_size: '100' }});
-                        if (search) batchParams.set('search', search);
+                    if (pageKey !== 'admin-batches') {{
+                        const batchParams = new URLSearchParams({{ page_size: '200' }});
                         batchData = await fetchJson('/api/v1/lines/batches/?' + batchParams.toString());
                     }}
                     if (pageKey === 'admin-lines') {{
@@ -162,7 +164,7 @@ class LineState(rx.State):
                         ? userData
                         : (Array.isArray(userData.results) ? userData.results : []);
                     const batchNames = Object.fromEntries(batchRows.map((row) => [
-                        String(row.id), row.name + ' (' + row.reference + ')'
+                        String(row.id), row.name
                     ]));
                     const ambassadorNames = Object.fromEntries(userRows.map((row) => [
                         String(row.id), row.full_name + ' (' + row.phone + ')'
@@ -175,16 +177,24 @@ class LineState(rx.State):
                         row.status || '',
                         batchNames[String(row.batch)] || String(row.batch || '—'),
                         ambassadorNames[String(row.allocated_to)] || String(row.allocated_to || '—'),
-                        row.activated_at || '—',
-                        row.updated_at || ''
+                        row.activated_at ? new Date(row.activated_at).toLocaleString('en-KE', {{
+                            day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
+                        }}) : '—',
+                        row.updated_at ? new Date(row.updated_at).toLocaleString('en-KE', {{
+                            day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
+                        }}) : '',
+                        ({{
+                            IN_STOCK: 'In stock',
+                            ALLOCATED: pageKey.startsWith('ambassador-') ? 'Not sold yet' : 'Allocated',
+                            REGISTERED: 'Sold',
+                            DEACTIVATED: 'Deactivated'
+                        }})[row.status] || row.status || ''
                     ]);
                     const batches = batchRows.map((row) => [
                         String(row.id), row.name || '', row.reference || '',
                         row.notes || '', row.created_at || ''
                     ]);
-                    const batchOptions = batchRows.map((row) =>
-                        String(row.id) + ' - ' + row.name + ' (' + row.reference + ')'
-                    );
+                    const batchOptions = batchRows.map((row) => String(row.id) + ' - ' + row.name);
                     const ambassadorOptions = userRows.map((row) =>
                         String(row.id) + ' - ' + row.full_name + ' (' + row.phone + ')'
                     );
@@ -239,10 +249,10 @@ class LineState(rx.State):
         self.lines = data.get("lines", [])
         self.batches = data.get("batches", [])
         self.batch_options = data.get("batch_options", [])
-        self.batch_filter_options = ["All batches"] + self.batch_options
+        self.batch_filter_options = ["All boxes"] + self.batch_options
         self.ambassador_options = data.get("ambassador_options", [])
         if self.inventory_batch_filter not in self.batch_filter_options:
-            self.inventory_batch_filter = "All batches"
+            self.inventory_batch_filter = "All boxes"
         self.total_records = int(data.get("count", len(self.lines)))
         self.has_next = bool(data.get("has_next", False))
         if self.batch_options and self.selected_batch not in self.batch_options:
@@ -307,44 +317,6 @@ class LineState(rx.State):
         self.selected_line_serial = ""
         self.selected_ambassador = ""
         return rx.call_script("document.getElementById('line-action-reason').value = '';")
-
-    @rx.event
-    def create_batch(self):
-        self.loading = True
-        self.error = ""
-        method = "PATCH" if self.batch_edit_id else "POST"
-        path = BATCHES_URL + (self.batch_edit_id + "/" if self.batch_edit_id else "")
-        body = """{
-            name: document.getElementById('line-batch-name').value.trim(),
-            reference: document.getElementById('line-batch-reference').value.trim(),
-            notes: document.getElementById('line-batch-notes').value.trim()
-        }"""
-        return rx.call_script(
-            _mutation_script(path, method, body),
-            callback=LineState.handle_mutation_result,
-        )
-
-    @rx.event
-    def edit_batch(self, batch_id: str, name: str, reference: str, notes: str):
-        self.batch_edit_id = batch_id
-        return rx.call_script(
-            "document.getElementById('line-batch-name').value = "
-            + json.dumps(name)
-            + "; document.getElementById('line-batch-reference').value = "
-            + json.dumps(reference)
-            + "; document.getElementById('line-batch-notes').value = "
-            + json.dumps(notes)
-            + ";"
-        )
-
-    @rx.event
-    def clear_batch_form(self):
-        self.batch_edit_id = ""
-        return rx.call_script(
-            "document.getElementById('line-batch-name').value = ''; "
-            "document.getElementById('line-batch-reference').value = ''; "
-            "document.getElementById('line-batch-notes').value = '';"
-        )
 
     @rx.event
     def create_lines(self):
@@ -453,22 +425,59 @@ class LineState(rx.State):
     def submit_registration(self):
         self.loading = True
         self.error = ""
-        body = """{
-            serial_number: document.getElementById('line-registration-serial').value.trim(),
+        self.success = ""
+        body = """(() => ({
+            serial_number: document.getElementById('line-registration-serial').value.replace(/\\s+/g, ''),
             customer_name: document.getElementById('line-customer-name').value.trim(),
             customer_phone: document.getElementById('line-customer-phone').value.trim(),
             activation_confirmed: document.getElementById('line-activation-confirmed').checked
-        }"""
-        confirmation = """if (!payload.activation_confirmed) {
-                return JSON.stringify({ status: 'error', message: 'Confirm activation before registering the SIM.' });
-            }
-            if (!window.confirm('Submit this SIM registration?')) {
-                return JSON.stringify({ status: 'cancelled' });
-            }"""
+        }))()"""
+        before = """const check = {
+                serial: document.getElementById('line-registration-serial').value.trim(),
+                name: document.getElementById('line-customer-name').value.trim(),
+                phone: document.getElementById('line-customer-phone').value.trim(),
+                activated: document.getElementById('line-activation-confirmed').checked
+            };
+            if (!check.serial) return JSON.stringify({ status: 'error', message: 'Scan or type the SIM serial number.' });
+            if (check.name.length < 2) return JSON.stringify({ status: 'error', message: "Enter the customer's name." });
+            if (!check.phone) return JSON.stringify({ status: 'error', message: "Enter the customer's phone number." });
+            if (!check.activated) return JSON.stringify({ status: 'error', message: 'Confirm the SIM has been activated.' });"""
         return rx.call_script(
-            _mutation_script(LINES_URL + "register/", "POST", body, confirmation),
-            callback=LineState.handle_mutation_result,
+            _api_write_script("POST", LINES_URL + "register/", body, before),
+            callback=LineState.handle_registration_result,
         )
+
+    @rx.event
+    def handle_registration_result(self, result: str):
+        from .batch_state import BoxState
+
+        self.loading = False
+        try:
+            data = json.loads(result)
+        except json.JSONDecodeError:
+            self.error = "The server's reply couldn't be read. Check My boxes before trying again."
+            return
+        if data.get("status") != "ok":
+            self.error = data.get("message", "The SIM couldn't be marked as sold.")
+            return
+        line = data.get("data") or {}
+        box = line.get("box") or {}
+        message = f"{line.get('serial_number', 'SIM')} sold."
+        if box:
+            message += f" {box.get('remaining', 0)} cards left in {box.get('name', 'this box')}."
+        self.error = ""
+        self.registration_serial = ""
+        return [
+            rx.call_script(
+                "['line-customer-name', 'line-customer-phone'].forEach((id) => {"
+                " const el = document.getElementById(id); if (el) el.value = ''; });"
+                " const box = document.getElementById('line-activation-confirmed'); if (box) box.checked = false;"
+                " const serial = document.getElementById('line-registration-serial'); if (serial) serial.focus();"
+            ),
+            rx.toast.success(message, position="top-center", duration=6000),
+            LineState.load_page(self.page_key, 1),
+            BoxState.load(self.page_key),
+        ]
 
     @rx.event
     def select_registration_line(self, serial: str):
@@ -632,8 +641,6 @@ class LineState(rx.State):
             return
         self.error = ""
         self.success = "SIM changes saved successfully."
-        if self.page_key == "admin-batches":
-            self.batch_edit_id = ""
         if self.page_key == "ambassador-registration":
             self.registration_serial = ""
         self.selected_line_id = ""

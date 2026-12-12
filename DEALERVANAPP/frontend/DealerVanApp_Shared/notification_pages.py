@@ -175,7 +175,7 @@ def notification_management_page(page_key: str) -> rx.Component:
                         class_name="state-panel state-error",
                     ),
                     rx.cond(
-                        NotificationState.records == [],
+                        (NotificationState.records.length() == 0),
                         rx.box(
                             rx.icon("inbox", size=20),
                             rx.text("No notifications match these filters.", class_name="state-text"),
