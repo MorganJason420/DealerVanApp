@@ -2,7 +2,7 @@ import json
 
 import reflex as rx
 
-from .portal_state import API_BASE, CSRF_URL, _readable_cell
+from .portal_state import API_BASE, CSRF_URL, PortalState, _readable_cell
 
 COUNTIES_URL = f"{API_BASE}/api/v1/organisation/counties/"
 OUTLETS_URL = f"{API_BASE}/api/v1/organisation/outlets/"
@@ -137,6 +137,86 @@ class OrganisationState(rx.State):
                 return rows;
             }};
             try {{
+                // Start loading the data while the session is checked.
+                const dataPromise = (async () => {{
+                    const params = new URLSearchParams({{ page_size: '200' }});
+                    if (search) params.set('search', search);
+                    if (statusFilter !== 'All statuses') {{
+                        params.set('is_active', statusFilter === 'Active' ? 'true' : 'false');
+                    }}
+                    const countyParams = new URLSearchParams(params);
+                    if (countyFilter !== 'All counties') {{
+                        countyParams.set('county', countyFilter.split(' - ')[0]);
+                    }}
+                    const countyRows = await getAll('/api/v1/organisation/counties/?' + params.toString());
+                    const outletRows = pageKey === 'admin-organisation'
+                        ? await getAll('/api/v1/organisation/outlets/?' + countyParams.toString())
+                        : [];
+                    const allCounties = await getAll('/api/v1/organisation/counties/?page_size=200');
+                    const assignmentGroups = pageKey === 'admin-organisation'
+                        ? await Promise.all([
+                            getAll('/api/v1/organisation/ambassador-assignments/?page_size=200'),
+                            getAll('/api/v1/organisation/driver-assignments/?page_size=200'),
+                            getAll('/api/v1/organisation/vehicle-outlet-assignments/?page_size=200'),
+                            getAll('/api/v1/organisation/vehicle-driver-assignments/?page_size=200')
+                        ])
+                        : [[], [], [], []];
+                    const optionsResponse = pageKey === 'admin-organisation'
+                        ? await fetch(apiBase + '/api/v1/organisation/assignment-options/', {{
+                            credentials: 'include'
+                        }})
+                        : null;
+                    let options = {{}};
+                    if (optionsResponse) {{
+                        options = await optionsResponse.json();
+                        if (!optionsResponse.ok) {{
+                            throw new Error(options.detail || 'Could not load assignment options.');
+                        }}
+                    }}
+                    const countyData = countyRows.map((row) => [
+                        String(row.id), row.name, row.code, row.is_active ? 'Active' : 'Inactive'
+                    ]);
+                    const outletData = outletRows.map((row) => [
+                        String(row.id), row.name, row.code, row.county_name || '',
+                        String(row.county), row.is_active ? 'Active' : 'Inactive', row.address || ''
+                    ]);
+                    const countyOptions = allCounties.map((row) =>
+                        String(row.id) + ' - ' + row.name + (row.is_active ? '' : ' (Inactive)')
+                    );
+                    const optionRows = (rows) => (rows || []).map((row) =>
+                        String(row.id) + ' - ' + row.label
+                    );
+                    const assignmentSpecs = [
+                        ['Brand Ambassador to Outlet', 'Brand Ambassador to Outlet', assignmentGroups[0],
+                            'ambassador', 'ambassador_name', 'outlet', 'outlet_name'],
+                        ['Driver to Outlet', 'Driver to Outlet', assignmentGroups[1],
+                            'driver', 'driver_name', 'outlet', 'outlet_name'],
+                        ['Vehicle to Outlet', 'Vehicle to Outlet', assignmentGroups[2],
+                            'vehicle', 'vehicle_name', 'outlet', 'outlet_name'],
+                        ['Vehicle to Driver', 'Vehicle to Driver', assignmentGroups[3],
+                            'vehicle', 'vehicle_name', 'driver', 'driver_name']
+                    ];
+                    const assignmentData = assignmentSpecs.flatMap((spec) =>
+                        spec[2].map((row) => [
+                            spec[0], String(row.id),
+                            String(row[spec[3]]), String(row[spec[5]]),
+                            spec[1], row[spec[4]] || '', row[spec[6]] || '',
+                            row.effective_from || '', row.effective_to || '', row.reason || ''
+                        ])
+                    );
+                    return JSON.stringify({{
+                        status: 'ok',
+                        counties: countyData,
+                        outlets: outletData,
+                        assignments: assignmentData,
+                        county_options: countyOptions,
+                        outlet_options: optionRows(options.outlets),
+                        ambassador_options: optionRows(options.ambassadors),
+                        driver_options: optionRows(options.drivers),
+                        vehicle_options: optionRows(options.vehicles)
+                    }});
+                }})();
+                dataPromise.catch(() => {{}});
                 const meResponse = await fetch(apiBase + '/api/v1/accounts/me/', {{
                     credentials: 'include'
                 }});
@@ -146,83 +226,7 @@ class OrganisationState(rx.State):
                 const user = await meResponse.json();
                 if (user.status !== 'ACTIVE') return JSON.stringify({{ status: 'inactive' }});
                 if (user.role !== 'ADMINISTRATOR') return JSON.stringify({{ status: 'forbidden' }});
-
-                const params = new URLSearchParams({{ page_size: '200' }});
-                if (search) params.set('search', search);
-                if (statusFilter !== 'All statuses') {{
-                    params.set('is_active', statusFilter === 'Active' ? 'true' : 'false');
-                }}
-                const countyParams = new URLSearchParams(params);
-                if (countyFilter !== 'All counties') {{
-                    countyParams.set('county', countyFilter.split(' - ')[0]);
-                }}
-                const countyRows = await getAll('/api/v1/organisation/counties/?' + params.toString());
-                const outletRows = pageKey === 'admin-organisation'
-                    ? await getAll('/api/v1/organisation/outlets/?' + countyParams.toString())
-                    : [];
-                const allCounties = await getAll('/api/v1/organisation/counties/?page_size=200');
-                const assignmentGroups = pageKey === 'admin-organisation'
-                    ? await Promise.all([
-                        getAll('/api/v1/organisation/ambassador-assignments/?page_size=200'),
-                        getAll('/api/v1/organisation/driver-assignments/?page_size=200'),
-                        getAll('/api/v1/organisation/vehicle-outlet-assignments/?page_size=200'),
-                        getAll('/api/v1/organisation/vehicle-driver-assignments/?page_size=200')
-                    ])
-                    : [[], [], [], []];
-                const optionsResponse = pageKey === 'admin-organisation'
-                    ? await fetch(apiBase + '/api/v1/organisation/assignment-options/', {{
-                        credentials: 'include'
-                    }})
-                    : null;
-                let options = {{}};
-                if (optionsResponse) {{
-                    options = await optionsResponse.json();
-                    if (!optionsResponse.ok) {{
-                        throw new Error(options.detail || 'Could not load assignment options.');
-                    }}
-                }}
-                const countyData = countyRows.map((row) => [
-                    String(row.id), row.name, row.code, row.is_active ? 'Active' : 'Inactive'
-                ]);
-                const outletData = outletRows.map((row) => [
-                    String(row.id), row.name, row.code, row.county_name || '',
-                    String(row.county), row.is_active ? 'Active' : 'Inactive', row.address || ''
-                ]);
-                const countyOptions = allCounties.map((row) =>
-                    String(row.id) + ' - ' + row.name + (row.is_active ? '' : ' (Inactive)')
-                );
-                const optionRows = (rows) => (rows || []).map((row) =>
-                    String(row.id) + ' - ' + row.label
-                );
-                const assignmentSpecs = [
-                    ['Brand Ambassador to Outlet', 'Brand Ambassador to Outlet', assignmentGroups[0],
-                        'ambassador', 'ambassador_name', 'outlet', 'outlet_name'],
-                    ['Driver to Outlet', 'Driver to Outlet', assignmentGroups[1],
-                        'driver', 'driver_name', 'outlet', 'outlet_name'],
-                    ['Vehicle to Outlet', 'Vehicle to Outlet', assignmentGroups[2],
-                        'vehicle', 'vehicle_name', 'outlet', 'outlet_name'],
-                    ['Vehicle to Driver', 'Vehicle to Driver', assignmentGroups[3],
-                        'vehicle', 'vehicle_name', 'driver', 'driver_name']
-                ];
-                const assignmentData = assignmentSpecs.flatMap((spec) =>
-                    spec[2].map((row) => [
-                        spec[0], String(row.id),
-                        String(row[spec[3]]), String(row[spec[5]]),
-                        spec[1], row[spec[4]] || '', row[spec[6]] || '',
-                        row.effective_from || '', row.effective_to || '', row.reason || ''
-                    ])
-                );
-                return JSON.stringify({{
-                    status: 'ok',
-                    counties: countyData,
-                    outlets: outletData,
-                    assignments: assignmentData,
-                    county_options: countyOptions,
-                    outlet_options: optionRows(options.outlets),
-                    ambassador_options: optionRows(options.ambassadors),
-                    driver_options: optionRows(options.drivers),
-                    vehicle_options: optionRows(options.vehicles)
-                }});
+                return await dataPromise;
             }} catch (error) {{
                 return JSON.stringify({{
                     status: 'error',
@@ -244,7 +248,8 @@ class OrganisationState(rx.State):
         status = data.get("status")
         if status in ("anonymous", "inactive"):
             self.error = "Your active administrator session is required."
-            return
+            # Let the portal confirm the session and show the sign-in screen.
+            return PortalState.recheck_session
         if status == "forbidden":
             self.error = "Organisation management is restricted to Administrators."
             return

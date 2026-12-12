@@ -2,7 +2,7 @@ import json
 
 import reflex as rx
 
-from .portal_state import API_BASE, CSRF_URL
+from .portal_state import API_BASE, CSRF_URL, PortalState
 
 DOCUMENTS_URL = f"{API_BASE}/api/v1/documents/"
 
@@ -45,36 +45,41 @@ class DocumentState(rx.State):
                 return data;
             }};
             try {{
+                // Start loading the data while the session is checked.
+                const dataPromise = (async () => {{
+                    const params = new URLSearchParams({{
+                        page_size: '50',
+                        page: String({json.dumps(self.page_number)})
+                    }});
+                    if ({json.dumps(self.search.strip())}) {{
+                        params.set('search', {json.dumps(self.search.strip())});
+                    }}
+                    if ({json.dumps(self.category_filter.strip())}) {{
+                        params.set('category', {json.dumps(self.category_filter.strip())});
+                    }}
+                    const result = await fetchJson('/api/v1/documents/?' + params.toString());
+                    const rows = (Array.isArray(result.results) ? result.results : []).map((doc) => [
+                        String(doc.id), doc.title || '', doc.category || '',
+                        doc.file_name || '', doc.mime_type || '', String(doc.size || 0),
+                        doc.uploaded_by_name || '', doc.vehicle == null ? '' : String(doc.vehicle),
+                        doc.trip == null ? '' : String(doc.trip),
+                        doc.expense == null ? '' : String(doc.expense),
+                        doc.incident == null ? '' : String(doc.incident),
+                        String(doc.version_count || 0), doc.created_at || '',
+                        doc.download_url || ''
+                    ]);
+                    return JSON.stringify({{
+                        status: 'ok',
+                        rows,
+                        count: Number(result.count || 0),
+                        has_next: Boolean(result.next)
+                    }});
+                }})();
+                dataPromise.catch(() => {{}});
                 const user = await fetchJson('/api/v1/accounts/me/');
                 if (user.status !== 'ACTIVE') return JSON.stringify({{ status: 'inactive' }});
                 if (user.role !== 'ADMINISTRATOR') return JSON.stringify({{ status: 'forbidden' }});
-                const params = new URLSearchParams({{
-                    page_size: '50',
-                    page: String({json.dumps(self.page_number)})
-                }});
-                if ({json.dumps(self.search.strip())}) {{
-                    params.set('search', {json.dumps(self.search.strip())});
-                }}
-                if ({json.dumps(self.category_filter.strip())}) {{
-                    params.set('category', {json.dumps(self.category_filter.strip())});
-                }}
-                const result = await fetchJson('/api/v1/documents/?' + params.toString());
-                const rows = (Array.isArray(result.results) ? result.results : []).map((doc) => [
-                    String(doc.id), doc.title || '', doc.category || '',
-                    doc.file_name || '', doc.mime_type || '', String(doc.size || 0),
-                    doc.uploaded_by_name || '', doc.vehicle == null ? '' : String(doc.vehicle),
-                    doc.trip == null ? '' : String(doc.trip),
-                    doc.expense == null ? '' : String(doc.expense),
-                    doc.incident == null ? '' : String(doc.incident),
-                    String(doc.version_count || 0), doc.created_at || '',
-                    doc.download_url || ''
-                ]);
-                return JSON.stringify({{
-                    status: 'ok',
-                    rows,
-                    count: Number(result.count || 0),
-                    has_next: Boolean(result.next)
-                }});
+                return await dataPromise;
             }} catch (error) {{
                 return JSON.stringify({{ status: 'error', message: error.message }});
             }}
@@ -92,7 +97,8 @@ class DocumentState(rx.State):
             return
         if data.get("status") in ("inactive", "anonymous"):
             self.error = "Your active account session is required."
-            return
+            # Let the portal confirm the session and show the sign-in screen.
+            return PortalState.recheck_session
         if data.get("status") == "forbidden":
             self.error = "Document management is only available to Administrators."
             return

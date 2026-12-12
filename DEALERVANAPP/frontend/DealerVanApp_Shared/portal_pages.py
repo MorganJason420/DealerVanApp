@@ -1135,23 +1135,23 @@ def login_page() -> rx.Component:
                         class_name="login-input",
                     ),
                     rx.cond(
-                        PortalState.error_message != "",
+                        PortalState.login_error != "",
                         rx.box(
                             rx.icon("circle-alert", size=17),
-                            rx.text(PortalState.error_message),
+                            rx.text(PortalState.login_error),
                             class_name="login-error",
                         ),
                     ),
                     rx.button(
-                        rx.cond(PortalState.loading, "Submitting…", "Submit registration"),
+                        rx.cond(PortalState.auth_busy, "Submitting…", "Submit registration"),
                         on_click=PortalState.register,
-                        is_disabled=PortalState.loading,
+                        is_disabled=PortalState.auth_busy,
                         class_name="primary-button login-submit",
                     ),
                     rx.button(
                         "Back to sign in",
                         on_click=PortalState.toggle_registration,
-                        is_disabled=PortalState.loading,
+                        is_disabled=PortalState.auth_busy,
                         class_name="secondary-button",
                     ),
                     align="stretch",
@@ -1184,23 +1184,23 @@ def login_page() -> rx.Component:
                         class_name="login-input",
                     ),
                     rx.cond(
-                        PortalState.error_message != "",
+                        PortalState.login_error != "",
                         rx.box(
                             rx.icon("circle-alert", size=17),
-                            rx.text(PortalState.error_message),
+                            rx.text(PortalState.login_error),
                             class_name="login-error",
                         ),
                     ),
                     rx.button(
-                        rx.cond(PortalState.loading, "Signing in…", "Sign in"),
+                        rx.cond(PortalState.auth_busy, "Signing in…", "Sign in"),
                         on_click=PortalState.login,
-                        is_disabled=PortalState.loading,
+                        is_disabled=PortalState.auth_busy,
                         class_name="primary-button login-submit",
                     ),
                     rx.button(
                         "Create an account",
                         on_click=PortalState.toggle_registration,
-                        is_disabled=PortalState.loading,
+                        is_disabled=PortalState.auth_busy,
                         class_name="secondary-button",
                     ),
                     rx.text(
@@ -1223,7 +1223,12 @@ def protected_portal_page(page_key: str) -> rx.Component:
     role = PAGE_SPECS[page_key]["role"]
     return rx.cond(
         ~PortalState.auth_checked,
-        rx.box(rx.spinner(size="3"), rx.text("Checking your session…"), class_name="full-state"),
+        rx.box(
+            rx.spinner(size="3"),
+            role="status",
+            aria_label="Loading",
+            class_name="full-state",
+        ),
         rx.cond(
             PortalState.auth_error != "",
             rx.box(

@@ -8,7 +8,10 @@ For more information on Django settings, see:
 https://docs.djangoproject.com/en/5.2/topics/settings/
 """
 
+import atexit
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import environ
@@ -111,13 +114,18 @@ ASGI_APPLICATION = "config.asgi.application"
 
 # Database
 
+# Test runs must never reach the configured (possibly remote/shared) database.
+# Set TEST_USE_CONFIGURED_DATABASE=True only to run the PostgreSQL-only
+# (RLS/audit trigger) tests against a dedicated, disposable database.
+TEST_USE_CONFIGURED_DATABASE = TESTING and env.bool("TEST_USE_CONFIGURED_DATABASE", default=False)
+
 DATABASES = {
     "default": (
         {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": ":memory:",
         }
-        if TESTING
+        if TESTING and not TEST_USE_CONFIGURED_DATABASE
         else {
             "ENGINE": "django.db.backends.postgresql",
             "NAME": env("POSTGRES_DB", default="dealervan"),
@@ -126,7 +134,7 @@ DATABASES = {
             "HOST": env("POSTGRES_HOST", default="127.0.0.1"),
             "PORT": env("POSTGRES_PORT", default="5432"),
             "OPTIONS": {
-                "sslmode": "require",
+                "sslmode": env("POSTGRES_SSLMODE", default="require"),
                 "connect_timeout": 10,
             },
         }
@@ -176,6 +184,16 @@ PRIVATE_MEDIA_ROOT = Path(
 
 STORAGE_BACKEND = env("STORAGE_BACKEND", default="local")
 
+if TESTING:
+    # Keep test uploads out of the real media folders and remove them afterwards.
+    _TEST_MEDIA_DIR = Path(tempfile.mkdtemp(prefix="dealervan-test-media-"))
+    atexit.register(shutil.rmtree, _TEST_MEDIA_DIR, ignore_errors=True)
+    MEDIA_ROOT = _TEST_MEDIA_DIR / "media"
+    PRIVATE_MEDIA_ROOT = _TEST_MEDIA_DIR / "private_media"
+    STORAGE_BACKEND = "local"
+    # Fast hashing keeps the suite quick; never used outside test runs.
+    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
 
 # Default primary key field type
 
@@ -204,25 +222,27 @@ REST_FRAMEWORK = {
 
 # CSRF and Session Cookie Settings
 
-CSRF_COOKIE_SECURE = env.bool(
+SECURE_COOKIES = env.bool(
     "DJANGO_SECURE_COOKIES",
     default=True,
 )
 
+# Browsers reject SameSite=None cookies that are not Secure, which silently
+# breaks login/logout over plain HTTP. Cross-site cookies (None) are only used
+# with Secure cookies; otherwise Lax, which still covers a frontend and API on
+# the same site (e.g. localhost:3000 -> localhost:8000).
+COOKIE_SAMESITE = env(
+    "DJANGO_COOKIE_SAMESITE",
+    default="None" if SECURE_COOKIES else "Lax",
+)
+
+CSRF_COOKIE_SECURE = SECURE_COOKIES
 CSRF_COOKIE_HTTPONLY = True
+CSRF_COOKIE_SAMESITE = COOKIE_SAMESITE
 
-# Allow CSRF cookies on cross-origin frontend requests.
-CSRF_COOKIE_SAMESITE = "None"
-
-SESSION_COOKIE_SECURE = env.bool(
-    "DJANGO_SECURE_COOKIES",
-    default=True,
-)
-
+SESSION_COOKIE_SECURE = SECURE_COOKIES
 SESSION_COOKIE_HTTPONLY = True
-
-# Allow session cookies on cross-origin frontend requests.
-SESSION_COOKIE_SAMESITE = "None"
+SESSION_COOKIE_SAMESITE = COOKIE_SAMESITE
 
 SESSION_COOKIE_AGE = env.int(
     "SESSION_COOKIE_AGE",

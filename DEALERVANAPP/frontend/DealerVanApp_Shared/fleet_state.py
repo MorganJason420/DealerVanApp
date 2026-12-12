@@ -2,7 +2,7 @@ import json
 
 import reflex as rx
 
-from .portal_state import API_BASE, CSRF_URL
+from .portal_state import API_BASE, CSRF_URL, PortalState
 
 VEHICLES_URL = f"{API_BASE}/api/v1/fleet/vehicles/"
 MAINTENANCE_URL = f"{API_BASE}/api/v1/fleet/maintenance/"
@@ -113,6 +113,84 @@ class FleetState(rx.State):
                 ? data
                 : (Array.isArray(data.results) ? data.results : []);
             try {{
+                // Start loading the data while the session is checked.
+                const dataPromise = (async () => {{
+                    const params = new URLSearchParams({{
+                        page_size: '50',
+                        page: String({json.dumps(self.page_number)})
+                    }});
+                    if ({json.dumps(search)}) params.set('search', {json.dumps(search)});
+                    let endpoint = '';
+                    if (pageKey === 'admin-vehicles' || pageKey === 'driver-vehicle') {{
+                        endpoint = '/api/v1/fleet/vehicles/?' + params.toString();
+                        if (pageKey === 'admin-vehicles' &&
+                            {json.dumps(status_filter)} !== 'All statuses') {{
+                            params.set('status', {json.dumps(status_filter)});
+                            endpoint = '/api/v1/fleet/vehicles/?' + params.toString();
+                        }}
+                    }} else if (pageKey === 'admin-maintenance') {{
+                        endpoint = '/api/v1/fleet/maintenance/?' + params.toString();
+                    }} else {{
+                        endpoint = '/api/v1/fleet/compliance/?' + params.toString();
+                        if ({json.dumps(category_filter)} !== 'All categories') {{
+                            params.set('category', {json.dumps(category_filter)});
+                            endpoint = '/api/v1/fleet/compliance/?' + params.toString();
+                        }}
+                    }}
+                    const needsVehicles = pageKey === 'admin-maintenance' || pageKey === 'admin-compliance';
+                    const needsAlerts = pageKey === 'admin-vehicles' || pageKey === 'admin-compliance';
+                    const [recordData, vehicleData, alertResult] = await Promise.all([
+                        fetchJson(endpoint),
+                        needsVehicles ? fetchJson('/api/v1/fleet/vehicles/?page_size=200') : {{ results: [] }},
+                        needsAlerts ? fetchJson('/api/v1/fleet/compliance/expiring/?days=30') : [],
+                    ]);
+                    const alertData = rows(alertResult);
+                    const vehicleRows = rows(vehicleData);
+                    const vehicleNames = Object.fromEntries(vehicleRows.map((vehicle) => [
+                        String(vehicle.id), vehicle.registration_number
+                    ]));
+                    const recordRows = rows(recordData);
+                    const mapped = recordRows.map((row) => {{
+                        if (pageKey === 'admin-vehicles' || pageKey === 'driver-vehicle') {{
+                            return [
+                                String(row.id), row.registration_number || '', row.make || '',
+                                row.model || '', String(row.year || ''), row.vehicle_type || '',
+                                row.status || '', row.notes || ''
+                            ];
+                        }}
+                        if (pageKey === 'admin-maintenance') {{
+                            return [
+                                String(row.id), row.vehicle_registration || vehicleNames[String(row.vehicle)] || '',
+                                row.record_type || '', row.service_date || '', row.next_service_date || '—',
+                                String(row.cost || '0'), row.odometer == null ? '—' : String(row.odometer),
+                                row.description || ''
+                            ];
+                        }}
+                        return [
+                            String(row.id), row.vehicle_registration || vehicleNames[String(row.vehicle)] || '',
+                            row.category || '', row.reference || '—', row.issue_date || '',
+                            row.expiry_date || '', row.notes || ''
+                        ];
+                    }});
+                    const options = vehicleRows.map((vehicle) =>
+                        String(vehicle.id) + ' - ' + vehicle.registration_number
+                    );
+                    const alertRows = rows(alertData).map((row) => [
+                        row.vehicle_registration || vehicleNames[String(row.vehicle)] || '',
+                        row.category || '',
+                        row.reference || '—',
+                        row.expiry_date || ''
+                    ]);
+                    return JSON.stringify({{
+                        status: 'ok',
+                        records: mapped,
+                        vehicle_options: options,
+                        expiring_records: alertRows,
+                        count: Number(recordData.count !== undefined ? recordData.count : mapped.length),
+                        has_next: Boolean(recordData.next)
+                    }});
+                }})();
+                dataPromise.catch(() => {{}});
                 const meResponse = await fetch(apiBase + '/api/v1/accounts/me/', {{
                     credentials: 'include'
                 }});
@@ -120,82 +198,7 @@ class FleetState(rx.State):
                 const user = await meResponse.json();
                 if (user.status !== 'ACTIVE') return JSON.stringify({{ status: 'inactive' }});
                 if (user.role !== expectedRole) return JSON.stringify({{ status: 'forbidden' }});
-
-                const params = new URLSearchParams({{
-                    page_size: '50',
-                    page: String({json.dumps(self.page_number)})
-                }});
-                if ({json.dumps(search)}) params.set('search', {json.dumps(search)});
-                let endpoint = '';
-                if (pageKey === 'admin-vehicles' || pageKey === 'driver-vehicle') {{
-                    endpoint = '/api/v1/fleet/vehicles/?' + params.toString();
-                    if (pageKey === 'admin-vehicles' &&
-                        {json.dumps(status_filter)} !== 'All statuses') {{
-                        params.set('status', {json.dumps(status_filter)});
-                        endpoint = '/api/v1/fleet/vehicles/?' + params.toString();
-                    }}
-                }} else if (pageKey === 'admin-maintenance') {{
-                    endpoint = '/api/v1/fleet/maintenance/?' + params.toString();
-                }} else {{
-                    endpoint = '/api/v1/fleet/compliance/?' + params.toString();
-                    if ({json.dumps(category_filter)} !== 'All categories') {{
-                        params.set('category', {json.dumps(category_filter)});
-                        endpoint = '/api/v1/fleet/compliance/?' + params.toString();
-                    }}
-                }}
-                const recordData = await fetchJson(endpoint);
-                let vehicleData = {{ results: [] }};
-                if (pageKey === 'admin-maintenance' || pageKey === 'admin-compliance') {{
-                    vehicleData = await fetchJson('/api/v1/fleet/vehicles/?page_size=200');
-                }}
-                let alertData = [];
-                if (pageKey === 'admin-vehicles' || pageKey === 'admin-compliance') {{
-                    alertData = rows(await fetchJson('/api/v1/fleet/compliance/expiring/?days=30'));
-                }}
-                const vehicleRows = rows(vehicleData);
-                const vehicleNames = Object.fromEntries(vehicleRows.map((vehicle) => [
-                    String(vehicle.id), vehicle.registration_number
-                ]));
-                const recordRows = rows(recordData);
-                const mapped = recordRows.map((row) => {{
-                    if (pageKey === 'admin-vehicles' || pageKey === 'driver-vehicle') {{
-                        return [
-                            String(row.id), row.registration_number || '', row.make || '',
-                            row.model || '', String(row.year || ''), row.vehicle_type || '',
-                            row.status || '', row.notes || ''
-                        ];
-                    }}
-                    if (pageKey === 'admin-maintenance') {{
-                        return [
-                            String(row.id), row.vehicle_registration || vehicleNames[String(row.vehicle)] || '',
-                            row.record_type || '', row.service_date || '', row.next_service_date || '—',
-                            String(row.cost || '0'), row.odometer == null ? '—' : String(row.odometer),
-                            row.description || ''
-                        ];
-                    }}
-                    return [
-                        String(row.id), row.vehicle_registration || vehicleNames[String(row.vehicle)] || '',
-                        row.category || '', row.reference || '—', row.issue_date || '',
-                        row.expiry_date || '', row.notes || ''
-                    ];
-                }});
-                const options = vehicleRows.map((vehicle) =>
-                    String(vehicle.id) + ' - ' + vehicle.registration_number
-                );
-                const alertRows = rows(alertData).map((row) => [
-                    row.vehicle_registration || vehicleNames[String(row.vehicle)] || '',
-                    row.category || '',
-                    row.reference || '—',
-                    row.expiry_date || ''
-                ]);
-                return JSON.stringify({{
-                    status: 'ok',
-                    records: mapped,
-                    vehicle_options: options,
-                    expiring_records: alertRows,
-                    count: Number(recordData.count !== undefined ? recordData.count : mapped.length),
-                    has_next: Boolean(recordData.next)
-                }});
+                return await dataPromise;
             }} catch (error) {{
                 return JSON.stringify({{
                     status: 'error',
@@ -217,7 +220,8 @@ class FleetState(rx.State):
         status = data.get("status")
         if status in ("anonymous", "inactive"):
             self.error = "Your active account session is required."
-            return
+            # Let the portal confirm the session and show the sign-in screen.
+            return PortalState.recheck_session
         if status == "forbidden":
             self.error = "Fleet information is not available for your account role."
             return
